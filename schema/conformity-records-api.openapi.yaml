@@ -1,0 +1,238 @@
+openapi: 3.1.0
+info:
+  title: Complear conformity records API
+  version: "1"
+  summary: File a conformity record in a Complear workspace as evidence.
+  description: |
+    One endpoint: send a conformity record (schema 0.3, `conformity-record.schema.json`) and
+    Complear files each artefact as an evidence item on the branches the upload key reaches,
+    links it to the applied requirements for the citations it supports, and answers with a
+    summary of what happened.
+
+    Filing is idempotent per record: sending the same record again files nothing new
+    (`duplicate`) but makes links a first delivery could not. A record whose artefact differs
+    from what the same record filed before is refused with `409`. A new run of the collector
+    with changed artefacts files new versions, in suggestion status, for a person to approve.
+
+    The organization needs the conformity records API enabled, and the key's owner needs the
+    right to create items on every branch the record lands on; both are checked on every
+    request.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: https://{workspace}.complear.com
+    variables:
+      workspace:
+        default: app
+        description: Your Complear workspace host.
+security:
+  - uploadKey: []
+paths:
+  /api/conformity-records/v1:
+    post:
+      operationId: fileConformityRecord
+      summary: File a conformity record
+      description: |
+        The body is the record as JSON, at most 1 MB, sent with a `Content-Length`. The bytes
+        are kept as they arrived on every item the record files, so send the file you signed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "conformity-record.schema.json"
+      responses:
+        "200":
+          description: The record was filed (or was already filed). The summary says how.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Summary"
+        "400":
+          description: The body is not JSON, or the key was sent in the query string.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Missing, malformed or unknown upload key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: |
+            The API is not enabled for the organization, or the key's owner may not create
+            items on a branch the record lands on.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: |
+            An artefact differs from what this same record filed before. Nothing was recorded.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Conflict"
+        "411":
+          description: The request has no `Content-Length`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: The record is over 1 MB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: |
+            The record does not match the schema (`error` starts with `invalid record:`), or
+            it cannot be filed as the key is set up, for example when two of the key's branches
+            could each take an artefact.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: Too many requests for this key. Retry later.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The record file could not be stored. Nothing was recorded; retry.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  securitySchemes:
+    uploadKey:
+      type: http
+      scheme: bearer
+      description: |
+        A conformity record upload key (`ck_live_…`), created in Complear for one branch, or for
+        a Project and at most one linked branch per environment type. Other API keys are refused.
+        Send it in the `Authorization` header only.
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: What went wrong, in English.
+    Conflict:
+      type: object
+      required: [error, artefacts]
+      properties:
+        error:
+          type: string
+          const: conflicting artefacts
+        artefacts:
+          type: array
+          description: Ids of the record's artefacts that conflict.
+          items:
+            type: string
+    Summary:
+      type: object
+      required: [recorded, versioned, duplicate, failed, linked, unmatched, artefacts, scopes]
+      properties:
+        recorded:
+          type: integer
+          description: Items filed for the first time.
+        versioned:
+          type: integer
+          description: New versions of items an earlier run filed, awaiting approval.
+        duplicate:
+          type: integer
+          description: Items already filed with the same content; nothing new was filed.
+        failed:
+          type: integer
+          description: |
+            Items that could not be filed (including those whose item is archived). Sending the
+            record again retries them.
+        linked:
+          type: integer
+          description: Links made to applied requirements.
+        unmatched:
+          type: array
+          description: Citations with no applied requirement on the landing branch. Never created.
+          items:
+            type: object
+            required: [framework, citation, artefact]
+            properties:
+              framework:
+                type: string
+              citation:
+                type: string
+              artefact:
+                type: string
+                description: The artefact id that cited it.
+        artefacts:
+          type: array
+          description: Where each artefact of the record went, in record order.
+          items:
+            $ref: "#/components/schemas/Landed"
+        scopes:
+          type: array
+          description: |
+            Each framework scope in the record, set against the answers recorded when the
+            framework was applied. Reported only: Complear does not change what applies.
+          items:
+            $ref: "#/components/schemas/ScopeComparison"
+    Landed:
+      type: object
+      required: [id, item_type, branch, outcome]
+      properties:
+        id:
+          type: string
+          description: The artefact id from the record.
+        item_type:
+          type: string
+          description: The Complear item type it was filed as.
+        branch:
+          type: [string, "null"]
+          description: The branch id it was filed on.
+        outcome:
+          type: [string, "null"]
+          enum: [new, version, existing, archived, failed, null]
+          description: |
+            `new`, `version` (of an item an earlier run filed), `existing` (unchanged),
+            `archived` (the item it continues is archived; counted in `failed`) or `failed`.
+        signs:
+          type: string
+          description: |
+            Present when the artefact is a signature of another artefact in the record: that
+            artefact's id. The signature is recorded on its item, not filed as an item.
+    ScopeComparison:
+      type: object
+      required: [framework, version, applied, differences]
+      properties:
+        framework:
+          type: string
+        version:
+          type: string
+          description: The framework version the record was scoped against.
+        applied:
+          type: boolean
+          description: Whether the framework is applied on the landing scope.
+        applied_version:
+          type: string
+          description: The applied framework version. Present when `applied` is true.
+        differences:
+          type: array
+          items:
+            type: object
+            required: [question, recorded, record]
+            properties:
+              question:
+                type: string
+              recorded:
+                description: The answer recorded in Complear, or null.
+              record:
+                description: The answer in the record.

@@ -378,6 +378,9 @@ connected to the Project's applied requirement for each tag. The reply lists wha
 `duplicate` (sending the same record again is safe), `unmatched` tags, and the `scopes` whose
 answers differ from those recorded in Complear. Complear never changes what applies; a person
 does. A changed artefact under the same `record_id` is refused (409); collect a new record.
+To send records from your own tool, the API is described in
+[`schema/conformity-records-api.openapi.yaml`](schema/conformity-records-api.openapi.yaml)
+(OpenAPI 3.1; the body is `schema/conformity-record.schema.json`).
 
 ## 10. Letting a language model read the facts
 
