@@ -45,7 +45,8 @@ The Collector turns the output of AIoD services into evidence in the record:
    `{"aitf": "data/modules/<run>/module.json"}` (step 7).
 4. Optionally add your TAI Scan result (step 8a), then run the Collector (step 9).
 
-**Getting the Collector:** a listing on the AIoD Marketplace is in preparation. Until then, take it
+**Getting the Collector:** the AIoD Marketplace listing (template, images and user agreements) was
+sent to ICCS on 9 December 2026 and is awaiting publication. Until it is live, take the Collector
 from this repository or as the signed image `ghcr.io/complear/compliance-artifact-collector`
 (step 1). The terms of use below apply wherever you get it.
 
