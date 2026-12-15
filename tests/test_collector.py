@@ -70,6 +70,66 @@ class CollectorTest(unittest.TestCase):
         missing = c.signature_artefact(image, EXAMPLE, which=lambda _: None)
         self.assertIsNone(missing["data"]["verified"])
 
+    def test_only_a_verified_signature_is_evidence(self):
+        image = {"ref": "r.example/x:1", "digest": "sha256:" + "a" * 64, "cosign": {"key": "cosign.pub"}}
+        cosign = lambda _: "/bin/cosign"
+        ok = c.signature_artefact(image, EXAMPLE, run=lambda cmd: done(0), which=cosign)
+        self.assertEqual(ok["supports"], [AI("Art.15(5)"), AI("Art.17(1)")])
+        self.assertNotIn("limitations", ok)
+        bad = c.signature_artefact(image, EXAMPLE, run=lambda cmd: done(1, "error: no matching signatures"), which=cosign)
+        unchecked = c.signature_artefact(image, EXAMPLE, which=lambda _: None)
+        for art, words in ((bad, "failed verification (error: no matching signatures)"),
+                           (unchecked, "was not checked (cosign is not installed)")):
+            self.assertEqual(art["supports"], [])
+            [note] = art["limitations"]
+            self.assertIn(words, note)
+            self.assertEqual(art["data"]["digest"], image["digest"])  # still records the image
+        # In the record: no clause tag, and the limitation carries the artefact id.
+        config = copy.deepcopy(CONFIG)
+        config["image"]["cosign"] = {"key": "cosign.pub"}
+        record, _ = self.collect(config, run=lambda cmd: done(1, "bad"), which=cosign)
+        [sig] = [a for a in record["artefacts"] if a["type"] == "signature"]
+        self.assertEqual(sig["supports"], [])
+        self.assertTrue(any(n.startswith("signature-1: The image signature failed verification (bad)")
+                            for n in record["limitations"]))
+        record, _ = self.collect(config, run=lambda cmd: done(0), which=cosign)
+        [sig] = [a for a in record["artefacts"] if a["type"] == "signature"]
+        self.assertEqual(sig["supports"], [AI("Art.15(5)"), AI("Art.17(1)")])
+        self.assertFalse(any(n.startswith("signature-1") for n in record.get("limitations", [])))
+
+    def test_signature_kept_off_the_public_log(self):
+        image = {"ref": "r.example/x:1", "digest": "sha256:" + "a" * 64, "cosign": {"key": "cosign.pub", "tlog": False}}
+        calls = []
+        art = c.signature_artefact(image, EXAMPLE, run=lambda cmd: calls.append(cmd) or done(0), which=lambda _: "/bin/cosign")
+        self.assertIn("--insecure-ignore-tlog=true", calls[0])
+        self.assertNotIn("--rekor-url", calls[0])
+        self.assertEqual(calls[0][-1], "r.example/x@sha256:" + "a" * 64)
+        self.assertIs(art["data"]["tlog"], False)
+        jsonschema.validate(art["data"], {"$ref": "#/$defs/signature", "$defs": c.SCHEMA["$defs"]})
+        # A private Rekor is consulted instead of the public one.
+        image["cosign"] = {"key": "cosign.pub", "rekor_url": "https://rekor.internal.example"}
+        art = c.signature_artefact(image, EXAMPLE, run=lambda cmd: calls.append(cmd) or done(0), which=lambda _: "/bin/cosign")
+        self.assertEqual(calls[1][calls[1].index("--rekor-url") + 1], "https://rekor.internal.example")
+        self.assertNotIn("--insecure-ignore-tlog=true", calls[1])
+        self.assertEqual((art["data"]["tlog"], art["data"]["rekor_url"]), (True, "https://rekor.internal.example"))
+        jsonschema.validate(art["data"], {"$ref": "#/$defs/signature", "$defs": c.SCHEMA["$defs"]})
+        # The default consults the public log and says so; no check configured, nothing to say.
+        image["cosign"] = {"key": "cosign.pub"}
+        art = c.signature_artefact(image, EXAMPLE, run=lambda cmd: calls.append(cmd) or done(0), which=lambda _: "/bin/cosign")
+        self.assertEqual(calls[2], ["cosign", "verify", "--key", str(EXAMPLE / "cosign.pub"), "r.example/x@sha256:" + "a" * 64])
+        self.assertIs(art["data"]["tlog"], True)
+        self.assertNotIn("tlog", c.signature_artefact(dict(image, cosign={}), EXAMPLE)["data"])
+
+    def test_signature_options_are_validated(self):
+        image = {"ref": "r.example/x:1", "digest": "sha256:" + "a" * 64}
+        for cosign, message in ((["cosign.pub"], "image.cosign: expected an object"),
+                                ({"key": "k", "tlog": "false"}, "image.cosign.tlog"),
+                                ({"key": "k", "rekor_url": 42}, "image.cosign.rekor_url"),
+                                ({"key": "k", "rekor_url": "rekor.example"}, "image.cosign.rekor_url"),
+                                ({"key": "k", "tlog": False, "rekor_url": "https://rekor.example"}, "one or the other")):
+            with self.subTest(cosign=cosign), self.assertRaisesRegex(ValueError, message):
+                c.signature_artefact(dict(image, cosign=cosign), EXAMPLE, run=lambda cmd: done(0), which=lambda _: "/bin/cosign")
+
     def test_failed_signature_is_warned(self):
         config = copy.deepcopy(CONFIG)
         config["image"]["cosign"] = {"key": "cosign.pub"}

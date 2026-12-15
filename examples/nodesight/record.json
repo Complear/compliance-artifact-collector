@@ -140,16 +140,7 @@
       "id": "signature-1",
       "type": "signature",
       "title": "Image signature not checked",
-      "supports": [
-        {
-          "framework": "eu_ai_act",
-          "citation": "Art.15(5)"
-        },
-        {
-          "framework": "eu_ai_act",
-          "citation": "Art.17(1)"
-        }
-      ],
+      "supports": [],
       "data": {
         "image": "registry.example.com/nodesight",
         "digest": "sha256:9f2c4a1e5b7d8c3f6a0e1d2b4c5a6f7e8d9c0b1a2f3e4d5c6b7a8f9e0d1c2b3a",
@@ -247,5 +238,8 @@
         "valid_from": "2026-01-15"
       }
     }
+  ],
+  "limitations": [
+    "signature-1: The image signature was not checked (no cosign key or identity configured); it is not evidence for any clause."
   ]
 }

@@ -384,7 +384,7 @@
             "boolean",
             "null"
           ],
-          "description": "null when the signature was not checked."
+          "description": "null when the signature was not checked. Only a verified signature (true) carries `supports`; otherwise they are empty and the record has a limitation saying why."
         },
         "method": {
           "enum": [
@@ -395,6 +395,14 @@
         },
         "detail": {
           "type": "string"
+        },
+        "tlog": {
+          "type": "boolean",
+          "description": "Whether cosign checked the signature's transparency log entry; false when the check ran with --insecure-ignore-tlog (a signature kept off any log). Absent when no check was configured."
+        },
+        "rekor_url": {
+          "type": "string",
+          "description": "The Rekor instance checked, when it is not the public one."
         }
       }
     },

@@ -10,7 +10,8 @@ product.json names the subject and the artefact files (paths are relative to pro
      "scopes": [{"framework": {"key", "version"}, "answers", "clauses"}],  # other frameworks, decided elsewhere
      "sbom": "sbom.cdx.json",            # CycloneDX JSON, e.g. `syft <image> -o cyclonedx-json`
      "image": {"ref": "...", "digest": "sha256:...", "cosign": {"key": "cosign.pub"}
-                                                  # or {"identity": "...", "issuer": "..."}},
+                                                  # or {"identity": "...", "issuer": "..."};
+                                                  # optional "tlog": false or "rekor_url": "https://..."},
      "evaluations": ["scorecard.json", {"tool", "name", "metrics": [...], "result", "file", "supports": [...]},
                      {"junit": "report.xml" | "ctrf": "ctrf.json", "name", "supports": [...]},
                      {"aitf": "<data>/modules/<run>/module.json", "supports": [...]}],  # an executed AITF module
@@ -170,8 +171,25 @@ def _run(cmd):
 
 
 def signature_artefact(image, base, run=_run, which=shutil.which, lang="en"):
-    """Verify the image signature with cosign when it is installed and a key or identity is given."""
+    """Verify the image signature with cosign when it is installed and a key or identity is given.
+
+    cosign checks the signature's entry in a transparency log (public Rekor by default). An image
+    signed with `--tlog-upload=false` has none: `"tlog": false` skips that check, and the record
+    says so in `data.tlog`. `"rekor_url"` names a private Rekor to check instead.
+
+    Only a verified signature is evidence: an unchecked or failed one supports no clause and adds a
+    limitation saying why. The artefact stays, as the record of the image digest.
+    """
     ref, digest, cfg = image["ref"], image["digest"], image.get("cosign") or {}
+    if not isinstance(cfg, dict):
+        raise ValueError("image.cosign: expected an object")
+    tlog, rekor_url = cfg.get("tlog", True), cfg.get("rekor_url")
+    if not isinstance(tlog, bool):
+        raise ValueError("image.cosign.tlog: expected true or false")
+    if rekor_url is not None and not (isinstance(rekor_url, str) and re.match(r"^https?://[^/\s]+", rekor_url)):
+        raise ValueError("image.cosign.rekor_url: expected an http(s) URL")
+    if rekor_url and not tlog:
+        raise ValueError("image.cosign: \"tlog\": false skips the log that \"rekor_url\" names; give one or the other")
     repo, _, last = ref.split("@")[0].rpartition("/")
     target = f"{repo + '/' if repo else ''}{last.split(':')[0]}@{digest}"  # verify the digest, never a movable tag
     if "key" in cfg:
@@ -180,6 +198,8 @@ def signature_artefact(image, base, run=_run, which=shutil.which, lang="en"):
         method, args = "cosign-keyless", ["--certificate-identity", cfg["identity"], "--certificate-oidc-issuer", cfg["issuer"]]
     else:
         method, args = "none", None
+    if args is not None:
+        args += ([] if tlog else ["--insecure-ignore-tlog=true"]) + (["--rekor-url", rekor_url] if rekor_url else [])
 
     if args is None:
         verified, detail = None, "no cosign key or identity configured"
@@ -190,8 +210,17 @@ def signature_artefact(image, base, run=_run, which=shutil.which, lang="en"):
         verified = result.returncode == 0
         detail = "signature verified" if verified else (result.stderr.strip().splitlines() or ["verification failed"])[-1]
     data = {"image": ref, "digest": digest, "verified": verified, "method": method, "detail": detail}
+    if args is not None:
+        data["tlog"] = tlog
+        if rekor_url:
+            data["rekor_url"] = rekor_url
     key = {True: "signature_verified", False: "signature_failed", None: "signature_unchecked"}[verified]
-    return {"type": "signature", "title": title(lang, key), "supports": tags(SIGNATURE_SUPPORTS), "data": data}
+    art = {"type": "signature", "title": title(lang, key),
+           "supports": tags(SIGNATURE_SUPPORTS) if verified is True else [], "data": data}
+    if verified is not True:
+        outcome = "was not checked" if verified is None else "failed verification"
+        art["limitations"] = [f"The image signature {outcome} ({detail}); it is not evidence for any clause."]
+    return art
 
 
 def test_summary(item, base):

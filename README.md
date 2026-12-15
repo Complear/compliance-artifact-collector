@@ -233,6 +233,24 @@ For example, the Collector's own image is signed by
 The record says `verified: true`, `false` (the check failed; the Collector warns) or `null` (not
 checked: no cosign, or no key/identity given). Checking needs network access to your registry.
 
+Only a verified signature is evidence: it `supports` Art. 15(5) and Art. 17(1). A signature that
+failed or was not checked supports nothing, and the record's `limitations` say why (e.g.
+`signature-1: The image signature was not checked (cosign is not installed); …`). The artefact stays,
+as the record of the image digest.
+
+**Signed privately?** `cosign verify` also checks the signature's entry in a transparency log, the
+public Rekor by default. If you sign internal images without one (`cosign sign --tlog-upload=false`),
+a valid signature fails with `signature not found in transparency log`. Add one of:
+
+| Your signatures are | Add to `"cosign"` | cosign runs with | The record says |
+| --- | --- | --- | --- |
+| kept off any log | `"tlog": false` | `--insecure-ignore-tlog=true` | `"tlog": false`: checked against the key only, no log was consulted |
+| in your own Rekor | `"rekor_url": "https://rekor.internal.example"` | `--rekor-url https://rekor.internal.example` | `"tlog": true, "rekor_url": "…"` |
+
+Without either, `"tlog": true` (the public log was checked). `"tlog": false` is meant for key pairs:
+a keyless certificate is short-lived and needs the log's timestamp to be checked. `--rekor-url` is a
+cosign 2 flag (the Docker image ships cosign 2.4.1); cosign 3 still accepts it but deprecates it.
+
 ## 7. Evaluations
 
 Three forms:
@@ -341,7 +359,7 @@ The record (`schema/conformity-record.schema.json`, version 0.3):
 | `subject` | name, version, provider, intended purpose, language |
 | `scopes[]` | per framework: `framework` (key, version), `method` (`facts_supplied`, `reader` or `supplied`), `answers` to its scoping questions, `clauses` in scope; for the AI Act also the facts and `tier` |
 | `artefacts[]` | `id` (`sbom-1`, `evaluation-2`, `classification-1`…), `type`, `title`, `supports` (`{framework, citation}` pairs), `source` (path + SHA-256), `data` |
-| `limitations` | caveats, e.g. facts extracted by a language model |
+| `limitations` | caveats, e.g. facts extracted by a language model, or an image signature that was not verified |
 
 **Gaps** are the clauses in a scope that no artefact `supports`. The Collector does not list
 them; Complear OS (or a `jq` one-liner) does:
@@ -459,6 +477,8 @@ runs as a non-root user with a read-only root filesystem.
 | --- | --- |
 | `signature-1: image signature not checked (…)` | no cosign or no key/identity: add `"cosign"` (step 6) |
 | `signature-1: image signature failed verification (…)` | the image is not signed by that key/identity; the record still says `verified: false` |
+| `signature-1: image signature failed verification (… signature not found in transparency log)` | the image was signed without a transparency log: add `"tlog": false` or `"rekor_url"` (step 6) |
+| `error: image.cosign.tlog: expected true or false` (or `.rekor_url`) | fix the `"cosign"` block; `"tlog": false` and `"rekor_url"` exclude each other |
 | `… supports Art.99(1), which is not a clause of the EU AI Act pack` | a typo or a clause outside the pack; citations look like `Art.15(3)`, `Art.48`, `Annex IV(2)(g)` |
 | `… supports iso42001, which no scope in this record covers` | add that framework under `"scopes"`, or fix the `"<key>:"` prefix |
 | `error: frameworks: iso42001 has no built-in scoping` | only `eu_ai_act` is built in; move it to `"scopes"` |
@@ -474,8 +494,10 @@ runs as a non-root user with a read-only root filesystem.
 - Not scoped: MDR class I devices that need a notified body, IVDR devices, general-purpose AI models.
 - Image signature checking is tested against a stub, and was checked end to end against the
   Collector's own release image on ghcr.io (keyless, 0.3.0): `verified: true` for the release
-  workflow's identity, `false` for any other. Record signing and verification are tested with
-  cosign 2.4.1.
+  workflow's identity, `false` for any other. `--insecure-ignore-tlog=true` was checked end to end
+  against a local registry with cosign 2.4.1 and 3.1.4 (an image signed with a key and no log
+  fails without it and verifies with it), and the Collector's `"tlog": false` with cosign 3.1.4; `"rekor_url"` is tested against the stub only. Record signing and verification are
+  tested with cosign 2.4.1.
 
 ## Terms of use
 
