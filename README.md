@@ -411,6 +411,9 @@ def test_metal_artefact_density_does_not_saturate(record_property):
     record_property("complear", "VR-3")   # written into the JUnit report's <properties>
 ```
 
+`record_property` needs pytest's `junit_family = xunit1` (in `pytest.ini`): the default xunit2
+report has no per-test properties, and pytest warns on every such test.
+
 An admin turns on *Test results API*; you create a second API key with the purpose
 *Test results upload*, choosing the branch that holds the Design Verifications. Then send the
 record and the reports together:
