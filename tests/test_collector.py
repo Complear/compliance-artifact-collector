@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 from pathlib import Path
 
@@ -21,6 +22,16 @@ CONFIG = json.loads((EXAMPLE / "product.json").read_text())
 
 def AI(citation):
     return {"framework": "eu_ai_act", "citation": citation}
+
+
+class Reply(io.BytesIO):
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
 
 
 def done(code, stderr=""):
@@ -279,6 +290,73 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(request.full_url, "https://acme.complear.example/api/conformity-records/v1")
         self.assertEqual(request.get_header("Authorization"), "Bearer ck_live_x")
         self.assertEqual(request.get_header("Content-length"), "25")
+
+    def test_push_sends_test_reports_with_their_run(self):
+        sent = []
+
+        def opener(request, timeout):
+            sent.append(request)
+            return Reply(b'{"recorded": 6, "duplicate": 0, "unmatched": []}')
+
+        run = {"run_id": "42", "attempt": "2", "commit": "abc", "url": None, "source": "compliance-artifact-collector"}
+        with tempfile.TemporaryDirectory() as d:
+            junit, ctrf = Path(d) / "junit.xml", Path(d) / "ctrf.json"
+            junit.write_text("<testsuites/>")
+            ctrf.write_text('  {"reportFormat": "CTRF"}')
+            self.assertEqual(c.push_test_results(junit, "https://acme.complear.example/", "ck_live_t", run, opener=opener),
+                             (200, {"recorded": 6, "duplicate": 0, "unmatched": []}))
+            c.push_test_results(ctrf, "https://acme.complear.example", "ck_live_t", run, opener=opener)
+        xml, json_report = sent
+        self.assertEqual(xml.full_url, "https://acme.complear.example/api/test-results/v1"
+                                       "?format=junit&run_id=42&attempt=2&commit=abc&source=compliance-artifact-collector")
+        self.assertEqual((xml.get_header("Content-type"), xml.get_header("Authorization")), ("application/xml", "Bearer ck_live_t"))
+        self.assertIn("format=ctrf", json_report.full_url)
+        self.assertEqual(json_report.get_header("Content-type"), "application/json")
+
+    def test_a_reply_that_is_not_json_is_kept_as_an_error(self):
+        def opener(request, timeout):
+            raise urllib.error.HTTPError(request.full_url, 413, "too large", {}, io.BytesIO(b"<html>413</html>"))
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "r.json").write_text("{}")
+            self.assertEqual(c.push(Path(d) / "r.json", "https://x.example", "k", opener=opener),
+                             (413, {"error": "<html>413</html>"}))
+
+    def test_the_run_comes_from_ci(self):
+        github = {"GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "3", "GITHUB_SHA": "s1",
+                  "GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "acme/nodesight"}
+        self.assertEqual(c.ci_run(github), {"run_id": "7", "attempt": "3", "commit": "s1",
+                                            "url": "https://github.com/acme/nodesight/actions/runs/7",
+                                            "source": "compliance-artifact-collector"})
+        gitlab = c.ci_run({"CI_PIPELINE_ID": "99", "CI_COMMIT_SHA": "s2", "CI_PIPELINE_URL": "https://gitlab.example/p/-/pipelines/99"})
+        self.assertEqual((gitlab["run_id"], gitlab["attempt"], gitlab["commit"]), ("99", "1", "s2"))
+        mine = c.ci_run({**github, "CAC_RUN_ID": "station-4", "CAC_RUN_URL": "https://lab.example/4"})
+        self.assertEqual((mine["run_id"], mine["url"]), ("station-4", "https://lab.example/4"))
+        self.assertIsNone(c.ci_run({})["run_id"])
+
+    def test_push_command_sends_each_report_with_its_own_key(self):
+        calls = []
+        env = {"COMPLEAR_URL": "https://x.example", "COMPLEAR_UPLOAD_KEY": "ck_rec",
+               "COMPLEAR_TEST_RESULTS_KEY": "ck_tr", "CAC_RUN_ID": "1"}
+        with mock.patch.dict("os.environ", env, clear=True), \
+             mock.patch.object(c, "push", lambda path, url, key: calls.append(("record", key)) or (200, {"recorded": 1})), \
+             mock.patch.object(c, "push_test_results",
+                               lambda path, url, key, run: calls.append((path, key, run["run_id"])) or (200, {"recorded": 6})), \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(main(["push", "r.json", "--test-results", "a.xml", "--test-results", "b.json"]), 0)
+        self.assertEqual(calls, [("record", "ck_rec"), ("a.xml", "ck_tr", "1"), ("b.json", "ck_tr", "1")])
+        self.assertEqual(json.loads(out.getvalue()), {"record": {"recorded": 1}, "test_results": [
+            {"report": "a.xml", "recorded": 6}, {"report": "b.json", "recorded": 6}]})
+        # A record alone prints its reply as before; a report without its key or a run is refused.
+        with mock.patch.dict("os.environ", env, clear=True), \
+             mock.patch.object(c, "push", lambda *a: (200, {"recorded": 1})), \
+             mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(main(["push", "r.json"]), 0)
+        self.assertEqual(json.loads(out.getvalue()), {"recorded": 1})
+        with mock.patch.dict("os.environ", {"COMPLEAR_URL": "https://x.example"}, clear=True), \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(main(["push", "--test-results", "a.xml"]), 1)
+        self.assertIn("COMPLEAR_TEST_RESULTS_KEY, CAC_RUN_ID", err.getvalue())
 
     def test_aitf_run_becomes_an_evaluation_with_its_provenance(self):
         aitf = ROOT / "examples" / "aitf"

@@ -20,18 +20,16 @@ def main(argv=None):
                      help="also record the signature in the public Sigstore log (off by default)")
     val = sub.add_parser("validate", help="check a conformity record against the schema")
     val.add_argument("record")
-    push = sub.add_parser("push", help="send a record to Complear (COMPLEAR_URL, COMPLEAR_UPLOAD_KEY)")
-    push.add_argument("record")
+    push = sub.add_parser("push", help="send a record and test reports to Complear (COMPLEAR_URL, COMPLEAR_UPLOAD_KEY,"
+                                       " COMPLEAR_TEST_RESULTS_KEY)")
+    push.add_argument("record", nargs="?")
+    push.add_argument("--test-results", action="append", default=[], metavar="REPORT",
+                      help="a JUnit XML or CTRF JSON report; repeatable. One Result per test case on the Design"
+                           " Verification it names. The run comes from CAC_RUN_ID (or GitHub Actions / GitLab CI)")
     a = p.parse_args(argv)
 
     if a.command == "push":
-        url, key = os.environ.get("COMPLEAR_URL"), os.environ.get("COMPLEAR_UPLOAD_KEY")
-        if not url or not key:
-            print("error: set COMPLEAR_URL and COMPLEAR_UPLOAD_KEY", file=sys.stderr)
-            return 1
-        status, body = c.push(a.record, url, key)
-        print(json.dumps(body, indent=2, ensure_ascii=False))
-        return 0 if status == 200 else 1
+        return _push(a.record, a.test_results)
 
     if a.command == "validate":
         try:
@@ -63,6 +61,34 @@ def main(argv=None):
             print(f"error: {exc}", file=sys.stderr)
             return 1
     return 0
+
+
+def _push(record, reports):
+    """The record with COMPLEAR_UPLOAD_KEY, each report with COMPLEAR_TEST_RESULTS_KEY (a key per
+    purpose). Prints the record's reply alone, as before, or {"record", "test_results"} with reports."""
+    url = os.environ.get("COMPLEAR_URL")
+    need = ["COMPLEAR_URL"] + (["COMPLEAR_UPLOAD_KEY"] if record else []) + (["COMPLEAR_TEST_RESULTS_KEY"] if reports else [])
+    missing = [n for n in need if not os.environ.get(n)]
+    if not record and not reports:
+        missing = ["a record or --test-results"]
+    run = c.ci_run()
+    if reports and not run["run_id"]:
+        missing.append("CAC_RUN_ID (outside GitHub Actions and GitLab CI)")
+    if missing:
+        print(f"error: set {', '.join(missing)}", file=sys.stderr)
+        return 1
+    ok, out = True, {}
+    if record:
+        status, out["record"] = c.push(record, url, os.environ["COMPLEAR_UPLOAD_KEY"])
+        ok = status == 200
+    if reports:
+        out["test_results"] = []
+        for report in reports:
+            status, body = c.push_test_results(report, url, os.environ["COMPLEAR_TEST_RESULTS_KEY"], run)
+            ok = ok and status == 200
+            out["test_results"].append({"report": report, **body})
+    print(json.dumps(out if reports else out["record"], indent=2, ensure_ascii=False))
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
