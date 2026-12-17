@@ -382,8 +382,8 @@ Send `record.json`, `record.json.bundle` and `cosign.pub`. Signing is offline by
 record's hash, the signature and your public key (not the record's content); use it only if you
 want that public timestamp.
 
-**Send it to Complear OS.** In Complear, an admin turns on *Conformity records API* for the
-workspace. You then create an API key in *Settings → API keys* with the purpose
+**Send it to Complear OS.** Ask Complear to turn on *Conformity records API* for your
+workspace (an alpha feature, switched on by Complear support). You then create an API key in *Settings → API keys* with the purpose
 *Conformity record upload*, choosing the Project (the AI system) and *Project Documentation*.
 
 ```sh
@@ -414,7 +414,7 @@ def test_metal_artefact_density_does_not_saturate(record_property):
 `record_property` needs pytest's `junit_family = xunit1` (in `pytest.ini`): the default xunit2
 report has no per-test properties, and pytest warns on every such test.
 
-An admin turns on *Test results API*; you create a second API key with the purpose
+Ask Complear to turn on *Test results API* too; you create a second API key with the purpose
 *Test results upload*, choosing the branch that holds the Design Verifications. Then send the
 record and the reports together:
 
