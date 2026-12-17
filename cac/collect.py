@@ -33,6 +33,7 @@ import re
 import shutil
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
@@ -438,16 +439,53 @@ def collect(config, base=Path("."), read=None, run=_run, which=shutil.which, now
 
 def push(record_path, url, key, opener=urllib.request.urlopen):
     """POST the record to Complear's conformity records API. Returns (status, response JSON)."""
-    body = Path(record_path).read_bytes()
+    return _post(url.rstrip("/") + "/api/conformity-records/v1", Path(record_path).read_bytes(),
+                 "application/json", key, opener)
+
+
+def push_test_results(report_path, url, key, run, opener=urllib.request.urlopen):
+    """POST a JUnit XML or CTRF JSON report to Complear's test results API (`test_results_upload`
+    key): one Result per test case, pass or fail, on the Design Verification it names. `run` is
+    `ci_run()`'s. Returns (status, response JSON)."""
+    body = Path(report_path).read_bytes()
+    fmt = "ctrf" if body.lstrip()[:1] == b"{" else "junit"
+    query = urllib.parse.urlencode({"format": fmt, **{k: v for k, v in run.items() if v}})
+    return _post(f"{url.rstrip('/')}/api/test-results/v1?{query}", body,
+                 "application/json" if fmt == "ctrf" else "application/xml", key, opener)
+
+
+def ci_run(env=os.environ):
+    """The run the test reports came from: CAC_RUN_* variables, else GitHub Actions' or GitLab
+    CI's own. A Result's identity is (key, run_id, attempt, case), so sending the same run again is
+    a retry, never a second Result."""
+    github = env.get("GITHUB_RUN_ID")
+    github_url = (f"{env.get('GITHUB_SERVER_URL', 'https://github.com')}/{env['GITHUB_REPOSITORY']}/actions/runs/{github}"
+                  if github and env.get("GITHUB_REPOSITORY") else None)
+    return {"run_id": env.get("CAC_RUN_ID") or github or env.get("CI_PIPELINE_ID"),
+            "attempt": env.get("CAC_RUN_ATTEMPT") or env.get("GITHUB_RUN_ATTEMPT") or "1",
+            "commit": env.get("CAC_RUN_COMMIT") or env.get("GITHUB_SHA") or env.get("CI_COMMIT_SHA"),
+            "url": env.get("CAC_RUN_URL") or github_url or env.get("CI_PIPELINE_URL"),
+            "source": "compliance-artifact-collector"}
+
+
+def _post(full_url, body, content_type, key, opener):
     request = urllib.request.Request(
-        url.rstrip("/") + "/api/conformity-records/v1", data=body, method="POST",
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+        full_url, data=body, method="POST",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": content_type,
                  "Content-Length": str(len(body)), "User-Agent": f"compliance-artifact-collector/{__version__}"})
     try:
         with opener(request, timeout=60) as response:
-            return response.status, json.loads(response.read() or b"{}")
+            return response.status, _json(response.read())
     except urllib.error.HTTPError as exc:
-        return exc.code, json.loads(exc.read() or b"{}")
+        return exc.code, _json(exc.read())
+
+
+def _json(raw):
+    """A reply's JSON; a proxy's HTML error page becomes {"error": <its start>}."""
+    try:
+        return json.loads(raw or b"{}")
+    except ValueError:
+        return {"error": raw[:200].decode("utf-8", "replace")}
 
 
 def sign(record_path, key, transparency_log=False, run=_run, which=shutil.which):

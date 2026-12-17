@@ -382,8 +382,8 @@ Send `record.json`, `record.json.bundle` and `cosign.pub`. Signing is offline by
 record's hash, the signature and your public key (not the record's content); use it only if you
 want that public timestamp.
 
-**Send it to Complear OS.** In Complear, an admin turns on *Conformity records API* for the
-workspace. You then create an API key in *Settings → API keys* with the purpose
+**Send it to Complear OS.** Ask Complear to turn on *Conformity records API* for your
+workspace (an alpha feature, switched on by Complear support). You then create an API key in *Settings → API keys* with the purpose
 *Conformity record upload*, choosing the Project (the AI system) and *Project Documentation*.
 
 ```sh
@@ -399,6 +399,37 @@ does. A changed artefact under the same `record_id` is refused (409); collect a 
 To send records from your own tool, the API is described in
 [`schema/conformity-records-api.openapi.yaml`](schema/conformity-records-api.openapi.yaml)
 (OpenAPI 3.1; the body is `schema/conformity-record.schema.json`).
+
+**Send the test results too.** The record keeps a test report's counts as one evaluation, evidence
+for the clauses it is tagged with. Complear OS can also record each test case, pass or fail, on the
+**Design Verification** it verifies, so the requirements that verification covers show passing
+or failing. Name the verification in the test: a `complear` property (`VR-3`), or `[VR-3]` in the
+test's name. With pytest:
+
+```python
+def test_metal_artefact_density_does_not_saturate(record_property):
+    record_property("complear", "VR-3")   # written into the JUnit report's <properties>
+```
+
+`record_property` needs pytest's `junit_family = xunit1` (in `pytest.ini`): the default xunit2
+report has no per-test properties, and pytest warns on every such test.
+
+Ask Complear to turn on *Test results API* too; you create a second API key with the purpose
+*Test results upload*, choosing the branch that holds the Design Verifications. Then send the
+record and the reports together:
+
+```sh
+export COMPLEAR_TEST_RESULTS_KEY=ck_live_...   # with COMPLEAR_URL and COMPLEAR_UPLOAD_KEY
+python -m cac push out/record.json --test-results reports/junit.xml
+```
+
+`--test-results` takes JUnit XML or a CTRF JSON report, and repeats; it works without a record too.
+Each report is sent as one run: in GitHub Actions or GitLab CI the run is that pipeline's (its id,
+attempt, commit and URL), elsewhere set `CAC_RUN_ID` (and optionally `CAC_RUN_ATTEMPT`,
+`CAC_RUN_COMMIT`, `CAC_RUN_URL`). Sending the same run again changes nothing. A result counts as
+verification evidence only against an approved version of its Design Verification. With reports,
+the reply is `{"record": …, "test_results": [{"report", "recorded", "duplicate", "unmatched"}]}`;
+`unmatched` lists the cases that name no verification on the key's branch.
 
 ## 10. Letting a language model read the facts
 
@@ -431,6 +462,7 @@ the endpoint.
     sign-key: ${{ secrets.COSIGN_PRIVATE_KEY }}     # optional
     cosign-password: ${{ secrets.COSIGN_PASSWORD }}
     # push: "true", complear-url: ..., complear-upload-key: ${{ secrets.COMPLEAR_UPLOAD_KEY }}
+    # test-results: reports/junit.xml, complear-test-results-key: ${{ secrets.COMPLEAR_TEST_RESULTS_KEY }}
 - uses: actions/upload-artifact@v4
   with:
     name: conformity-record
@@ -451,7 +483,8 @@ conformity-record:
 
 The record is kept as a job artefact. Optional CI/CD variables: `CAC_SIGN_KEY` (a *File* variable
 with a cosign key) and `COSIGN_PASSWORD`; `CAC_PUSH: "true"` with `COMPLEAR_URL` and
-`COMPLEAR_UPLOAD_KEY`; `TAI_TOKEN`.
+`COMPLEAR_UPLOAD_KEY`; `CAC_TEST_RESULTS` (report paths) with `COMPLEAR_TEST_RESULTS_KEY`;
+`TAI_TOKEN`.
 
 **Kubernetes.** `charts/compliance-artifact-collector` runs the Collector as a Job, or as a
 CronJob with `cronJob.enabled=true`. The input folder (product.json and the files it names) comes
@@ -485,6 +518,8 @@ runs as a non-root user with a read-only root filesystem.
 | `error: facts: bad value mdr_class='IV'` | a fact outside its allowed values (step 4) |
 | `error: …: not a CycloneDX JSON SBOM` | the SBOM is SPDX or another format; regenerate with `-o cyclonedx-json` |
 | `error: --sign-key needs cosign on PATH` | install cosign, or use the Docker image |
+| `error: set COMPLEAR_TEST_RESULTS_KEY, CAC_RUN_ID (…)` | `--test-results` needs its own key, and a run id outside GitHub Actions and GitLab CI |
+| `"unmatched": ["test_…"]` in `test_results` | those cases name no Design Verification on the key's branch: add a `complear` property or `[VR-n]` |
 
 ## Limits
 

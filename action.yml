@@ -33,6 +33,15 @@ inputs:
   complear-upload-key:
     description: A Complear API key with the purpose "Conformity record upload".
     default: ""
+  test-results:
+    description: >-
+      JUnit XML or CTRF JSON reports to send to Complear OS's test results API, one path per line
+      (needs complear-url and complear-test-results-key). Each test case is recorded, pass or fail,
+      on the Design Verification it names. Sent whether or not push is on.
+    default: ""
+  complear-test-results-key:
+    description: A Complear API key with the purpose "Test results upload".
+    default: ""
   tai-token:
     description: Optional AIoD TAI Scan token, used when product.json has a tai_scan block.
     default: ""
@@ -64,12 +73,15 @@ runs:
         COSIGN_PASSWORD: ${{ inputs.cosign-password }}
         COMPLEAR_URL: ${{ inputs.complear-url }}
         COMPLEAR_UPLOAD_KEY: ${{ inputs.complear-upload-key }}
+        COMPLEAR_TEST_RESULTS_KEY: ${{ inputs.complear-test-results-key }}
+        CAC_TEST_RESULTS: ${{ inputs.test-results }}
         TAI_TOKEN: ${{ inputs.tai-token }}
       run: |
         set -euo pipefail
         mkdir -p "$(dirname "$CAC_OUT")"
         run=(docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp
-             -e COSIGN_PASSWORD -e COMPLEAR_URL -e COMPLEAR_UPLOAD_KEY -e TAI_TOKEN
+             -e COSIGN_PASSWORD -e COMPLEAR_URL -e COMPLEAR_UPLOAD_KEY -e COMPLEAR_TEST_RESULTS_KEY -e TAI_TOKEN
+             -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -e GITHUB_SHA -e GITHUB_SERVER_URL -e GITHUB_REPOSITORY
              -v "$GITHUB_WORKSPACE:/work" -w /work)
         sign=()
         if [ -n "$CAC_SIGN_KEY" ]; then
@@ -80,5 +92,10 @@ runs:
         "${run[@]}" "$CAC_IMAGE" collect "$CAC_PRODUCT" --out "$CAC_OUT" "${sign[@]}"
         if [ -n "$CAC_SIGN_KEY" ]; then rm -rf "$keys"; fi
         if [ "$CAC_VALIDATE" = "true" ]; then "${run[@]}" "$CAC_IMAGE" validate "$CAC_OUT"; fi
-        if [ "$CAC_PUSH" = "true" ]; then "${run[@]}" "$CAC_IMAGE" push "$CAC_OUT"; fi
+        push=()
+        if [ "$CAC_PUSH" = "true" ]; then push=("$CAC_OUT"); fi
+        while IFS= read -r report; do
+          if [ -n "$report" ]; then push+=(--test-results "$report"); fi
+        done <<< "$CAC_TEST_RESULTS"
+        if [ ${#push[@]} -gt 0 ]; then "${run[@]}" "$CAC_IMAGE" push "${push[@]}"; fi
         echo "record=$CAC_OUT" >> "$GITHUB_OUTPUT"

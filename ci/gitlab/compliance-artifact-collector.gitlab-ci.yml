@@ -9,7 +9,8 @@
 #
 # Optional CI/CD variables (mark keys and passwords masked):
 #   CAC_SIGN_KEY (a File variable holding a cosign private key), COSIGN_PASSWORD,
-#   CAC_PUSH=true with COMPLEAR_URL and COMPLEAR_UPLOAD_KEY, TAI_TOKEN.
+#   CAC_PUSH=true with COMPLEAR_URL and COMPLEAR_UPLOAD_KEY, TAI_TOKEN;
+#   CAC_TEST_RESULTS (report paths, space-separated) with COMPLEAR_URL and COMPLEAR_TEST_RESULTS_KEY.
 
 .compliance-artifact-collector:
   image:
@@ -20,6 +21,7 @@
     CAC_OUT: compliance/record.json
     CAC_VALIDATE: "true"
     CAC_PUSH: "false"
+    CAC_TEST_RESULTS: ""
     CAC_TRANSPARENCY_LOG: "false"
   script:
     - export PYTHONPATH=/app HOME=/tmp
@@ -32,7 +34,11 @@
       fi
       python -m cac collect "$CAC_PRODUCT" --out "$CAC_OUT" $sign
     - if [ "$CAC_VALIDATE" = "true" ]; then python -m cac validate "$CAC_OUT"; fi
-    - if [ "$CAC_PUSH" = "true" ]; then python -m cac push "$CAC_OUT"; fi
+    - |
+      push=""
+      [ "$CAC_PUSH" = "true" ] && push="$CAC_OUT"
+      for report in $CAC_TEST_RESULTS; do push="$push --test-results $report"; done
+      if [ -n "$push" ]; then python -m cac push $push; fi
   artifacts:
     name: conformity-record
     paths:
