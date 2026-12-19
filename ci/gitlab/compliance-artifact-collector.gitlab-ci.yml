@@ -14,7 +14,7 @@
 
 .compliance-artifact-collector:
   image:
-    name: ghcr.io/complear/compliance-artifact-collector:0.3.2
+    name: ghcr.io/complear/compliance-artifact-collector:0.4.0
     entrypoint: [""]
   variables:
     CAC_PRODUCT: product.json
