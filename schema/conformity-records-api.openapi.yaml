@@ -9,6 +9,11 @@ info:
     links it to the applied requirements for the citations it supports, and answers with a
     summary of what happened.
 
+    A `cbom` artefact is not filed as an evidence item: Complear imports the cryptographic
+    assets of the CycloneDX file it carries onto the branch the record lands on, under the same
+    rules as an upload on that branch's Import page, and the artefact's outcome reports the
+    import. A refused CBOM fails that artefact only.
+
     Filing is idempotent per record: sending the same record again files nothing new
     (`duplicate`) but makes links a first delivery could not. A record whose artefact differs
     from what the same record filed before is refused with `409`. A new run of the collector

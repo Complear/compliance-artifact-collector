@@ -9,6 +9,7 @@ product.json names the subject and the artefact files (paths are relative to pro
      "frameworks": ["eu_ai_act"],        # built-in scoping (default); only the EU AI Act ships open
      "scopes": [{"framework": {"key", "version"}, "answers", "clauses"}],  # other frameworks, decided elsewhere
      "sbom": "sbom.cdx.json",            # CycloneDX JSON, e.g. `syft <image> -o cyclonedx-json`
+     "cbom": "cbom.cdx.json",            # CycloneDX 1.6/1.7 CBOM, e.g. from cbomkit-theia or sonar-cryptography
      "image": {"ref": "...", "digest": "sha256:...", "cosign": {"key": "cosign.pub"}
                                                   # or {"identity": "...", "issuer": "..."};
                                                   # optional "tlog": false or "rekor_url": "https://..."},
@@ -26,6 +27,7 @@ Each artefact is tagged with what it is evidence for; deciding whether that evid
 is left to the consumer (Complear OS or any other tool).
 """
 
+import base64
 import hashlib
 import json
 import os
@@ -165,6 +167,76 @@ def sbom_artefact(path, base, lang="en"):
             "datasets": datasets, "licenses": sorted({lic for c in comps for lic in licenses(c)})}
     return {"type": "sbom", "title": title(lang, "sbom", components=len(comps), models=len(models), datasets=len(datasets)),
             "supports": tags(supports), "source": _source(path, base), "data": data}
+
+
+# The record carries the CBOM whole and the API takes at most 1 MB: 600 KB is 800 KB in base64,
+# leaving the rest for the record. ponytail: a CBOM over it needs an artefact upload endpoint.
+CBOM_MAX_BYTES = 600_000
+# CycloneDX's one non-confidential type of related crypto material; a `value` on any other may be
+# a secret. Complear's importer refuses the same files (Complear.CycloneDx).
+CBOM_PUBLIC_MATERIAL = {"public-key"}
+
+
+def _crypto_holders(node):
+    """Every object holding `cryptoProperties`, wherever CycloneDX nests it."""
+    if isinstance(node, dict):
+        if "cryptoProperties" in node:
+            yield node
+        for value in node.values():
+            yield from _crypto_holders(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _crypto_holders(value)
+
+
+def _no_duplicate_keys(pairs):
+    """A repeated key could hide a secret from this check yet reach a parser that keeps the other."""
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"repeated key {sorted(k for k in set(keys) if keys.count(k) > 1)[0]!r}")
+    return dict(pairs)
+
+
+def _holds_secret(holder):
+    """Fails closed: crypto properties that are not objects count as a possible secret."""
+    props = holder["cryptoProperties"]
+    if not isinstance(props, dict):
+        return True
+    if "relatedCryptoMaterialProperties" not in props:
+        return False
+    material = props["relatedCryptoMaterialProperties"]
+    if not isinstance(material, dict):
+        return True
+    value = material.get("value")
+    present = value.strip() != "" if isinstance(value, str) else value is not None
+    if material.get("type") in CBOM_PUBLIC_MATERIAL:
+        return present and "PRIVATE KEY" in str(value).upper()
+    return present
+
+
+def cbom_artefact(path, base, lang="en"):
+    """A CycloneDX cryptographic bill of materials, carried whole for the consumer to import.
+
+    Secret key material never goes into a record: a related-crypto-material entry with a `value`
+    that is not a public key refuses the file, naming its bom-refs and never the value.
+    """
+    raw = (base / path).read_bytes()
+    if len(raw) > CBOM_MAX_BYTES:
+        raise ValueError(f"{path}: {len(raw)} bytes; a CBOM in the record holds at most {CBOM_MAX_BYTES}")
+    try:
+        doc = json.loads(raw, object_pairs_hook=_no_duplicate_keys)
+    except ValueError as exc:
+        raise ValueError(f"{path}: not valid JSON ({exc})") from None
+    if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX" or doc.get("specVersion") not in ("1.6", "1.7"):
+        raise ValueError(f"{path}: not a CycloneDX 1.6 or 1.7 JSON CBOM")
+    secrets = [h.get("bom-ref", "(no bom-ref)") for h in _crypto_holders(doc) if _holds_secret(h)]
+    if secrets:
+        raise ValueError(f"{path}: holds key material at {', '.join(secrets)}; remove the values before collecting")
+    assets = sum(1 for h in _crypto_holders(doc) if h.get("type") == "cryptographic-asset")
+    data = {"format": "CycloneDX", "spec_version": doc["specVersion"], "assets": assets,
+            "content_base64": base64.b64encode(raw).decode("ascii")}
+    return {"type": "cbom", "title": title(lang, "cbom", assets=assets), "supports": [],
+            "source": _source(path, base), "data": data}
 
 
 def _run(cmd):
@@ -394,6 +466,8 @@ def collect(config, base=Path("."), read=None, run=_run, which=shutil.which, now
     artefacts = []
     if config.get("sbom"):
         artefacts.append(sbom_artefact(config["sbom"], base, lang))
+    if config.get("cbom"):
+        artefacts.append(cbom_artefact(config["cbom"], base, lang))
     if config.get("image"):
         artefacts.append(signature_artefact(config["image"], base, run, which, lang))
     artefacts += [evaluation_artefact(e, base, lang) for e in config.get("evaluations", [])]
