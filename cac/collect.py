@@ -189,12 +189,29 @@ def _crypto_holders(node):
             yield from _crypto_holders(value)
 
 
+def _no_duplicate_keys(pairs):
+    """A repeated key could hide a secret from this check yet reach a parser that keeps the other."""
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"repeated key {sorted(k for k in set(keys) if keys.count(k) > 1)[0]!r}")
+    return dict(pairs)
+
+
 def _holds_secret(holder):
-    material = (holder.get("cryptoProperties") or {}).get("relatedCryptoMaterialProperties")
-    if not isinstance(material, dict) or material.get("type") in CBOM_PUBLIC_MATERIAL:
+    """Fails closed: crypto properties that are not objects count as a possible secret."""
+    props = holder["cryptoProperties"]
+    if not isinstance(props, dict):
+        return True
+    if "relatedCryptoMaterialProperties" not in props:
         return False
+    material = props["relatedCryptoMaterialProperties"]
+    if not isinstance(material, dict):
+        return True
     value = material.get("value")
-    return value.strip() != "" if isinstance(value, str) else value is not None
+    present = value.strip() != "" if isinstance(value, str) else value is not None
+    if material.get("type") in CBOM_PUBLIC_MATERIAL:
+        return present and "PRIVATE KEY" in str(value).upper()
+    return present
 
 
 def cbom_artefact(path, base, lang="en"):
@@ -206,8 +223,11 @@ def cbom_artefact(path, base, lang="en"):
     raw = (base / path).read_bytes()
     if len(raw) > CBOM_MAX_BYTES:
         raise ValueError(f"{path}: {len(raw)} bytes; a CBOM in the record holds at most {CBOM_MAX_BYTES}")
-    doc = json.loads(raw)
-    if doc.get("bomFormat") != "CycloneDX" or doc.get("specVersion") not in ("1.6", "1.7"):
+    try:
+        doc = json.loads(raw, object_pairs_hook=_no_duplicate_keys)
+    except ValueError as exc:
+        raise ValueError(f"{path}: not valid JSON ({exc})") from None
+    if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX" or doc.get("specVersion") not in ("1.6", "1.7"):
         raise ValueError(f"{path}: not a CycloneDX 1.6 or 1.7 JSON CBOM")
     secrets = [h.get("bom-ref", "(no bom-ref)") for h in _crypto_holders(doc) if _holds_secret(h)]
     if secrets:

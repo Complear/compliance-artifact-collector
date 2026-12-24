@@ -231,8 +231,10 @@ computer could break. The decoded bytes hash to the artefact's `source.sha256`, 
 covers the CBOM too. The artefact supports no clause: it is an inventory, not evidence for one.
 
 The Collector refuses a CBOM that holds secret key material (a `relatedCryptoMaterialProperties`
-`value` on anything but a public key), naming the `bom-ref`s and never the value. Remove the values
-and collect again. A CBOM may be at most 600 KB, so the record stays under the API's 1 MB.
+`value` on anything but a public key, or a "public key" holding a `PRIVATE KEY` block), naming the
+`bom-ref`s and never the value. It also refuses a file with a repeated JSON key or crypto properties
+that are not objects, which could otherwise hide a secret from the check. Remove the values and
+collect again. A CBOM may be at most 600 KB, so the record stays under the API's 1 MB.
 
 Run it on a schedule (step 11) and the inventory stays current. Complear OS accepts `cbom`
 artefacts from the version that lists the type; an older one refuses the record.

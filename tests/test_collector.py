@@ -198,6 +198,28 @@ class CollectorTest(unittest.TestCase):
             (Path(d) / "cbom.json").write_text(json.dumps(doc))
             self.assertEqual(c.cbom_artefact("cbom.json", Path(d))["data"]["assets"], 2)
 
+    def test_cbom_secret_check_fails_closed(self):
+        material = {"type": "private-key", "value": "TEST-ONLY-SECRET"}
+        cases = {
+            "duplicate": '{"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"bom-ref": "k",'
+                         ' "cryptoProperties": {"relatedCryptoMaterialProperties": %s,'
+                         ' "relatedCryptoMaterialProperties": {"type": "public-key"}}}]}' % json.dumps(material),
+            "not_an_object": json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6",
+                                         "components": [{"bom-ref": "k", "cryptoProperties": {
+                                             "relatedCryptoMaterialProperties": [material]}}]}),
+            "private_as_public": json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6",
+                                             "components": [{"bom-ref": "k", "cryptoProperties": {
+                                                 "relatedCryptoMaterialProperties": {
+                                                     "type": "public-key",
+                                                     "value": "-----BEGIN PRIVATE KEY-----TEST-ONLY-SECRET"}}}]}),
+        }
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in cases.items():
+                (Path(d) / name).write_text(text)
+                with self.subTest(name), self.assertRaises(ValueError) as caught:
+                    c.cbom_artefact(name, Path(d))
+                self.assertNotIn("TEST-ONLY", str(caught.exception))
+
     def test_cbom_size_and_version_are_checked(self):
         with mock.patch.object(c, "CBOM_MAX_BYTES", 100), self.assertRaisesRegex(ValueError, "at most 100"):
             c.cbom_artefact("cbomkit-theia.cdx.json", FIXTURES)
