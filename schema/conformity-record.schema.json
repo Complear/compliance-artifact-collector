@@ -96,7 +96,8 @@
               "signature",
               "evaluation",
               "certificate",
-              "classification"
+              "classification",
+              "cbom"
             ]
           },
           "title": {
@@ -208,6 +209,22 @@
               "properties": {
                 "data": {
                   "$ref": "#/$defs/classification"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "type": {
+                  "const": "cbom"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "$ref": "#/$defs/cbom"
                 }
               }
             }
@@ -721,6 +738,38 @@
         },
         "agrees": {
           "type": "boolean"
+        }
+      }
+    },
+    "cbom": {
+      "description": "A CycloneDX cryptographic bill of materials (CBOM), carried whole so the consumer can import its cryptographic assets. The decoded bytes hash to the artefact's source.sha256.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "spec_version",
+        "assets",
+        "content_base64"
+      ],
+      "properties": {
+        "format": {
+          "const": "CycloneDX"
+        },
+        "spec_version": {
+          "enum": [
+            "1.6",
+            "1.7"
+          ]
+        },
+        "assets": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Components of type cryptographic-asset, nested ones included."
+        },
+        "content_base64": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
         }
       }
     }

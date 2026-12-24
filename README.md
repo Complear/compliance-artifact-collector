@@ -136,6 +136,7 @@ required, plus either `facts` or `subject.description`; leave out any artefact y
   },
   "facts": { "...": "see step 4" },
   "sbom": "sbom.cdx.json",
+  "cbom": "cbom.cdx.json",
   "image": { "ref": "registry.example.com/nodesight", "digest": "sha256:<64 hex>", "cosign": { "key": "cosign.pub" } },
   "evaluations": [ "scorecard.json", { "junit": "report.xml", "name": "...", "supports": [] } ],
   "certificates": [ { "kind": "declaration_of_conformity", "issuer": "Example Imaging Ltd", "number": "DoC-1" } ]
@@ -211,6 +212,30 @@ them by hand to `components` if they are missing, for example
 
 Declaring a dataset adds Art. 10(2) (data governance) to the SBOM's tags. Only CycloneDX is read;
 convert SPDX first.
+
+## 5a. Cryptographic inventory (CBOM)
+
+A CBOM lists the cryptography your system uses: algorithms, keys, certificates and protocols. Scan
+the shipped image or folder with [cbomkit-theia](https://github.com/PQCA/cbomkit-theia), or your
+source with [sonar-cryptography](https://github.com/PQCA/sonar-cryptography), and point `"cbom"` at
+its CycloneDX 1.6 or 1.7 JSON output:
+
+```sh
+cbomkit-theia image registry.example.com/nodesight@sha256:<digest> > cbom.cdx.json
+# or for a folder:  cbomkit-theia dir . > cbom.cdx.json
+```
+
+Unlike the SBOM, the record carries the whole file (base64 in `data.content_base64`, with the
+number of cryptographic assets), so Complear OS can import each asset and show which ones a quantum
+computer could break. The decoded bytes hash to the artefact's `source.sha256`, so a signed record
+covers the CBOM too. The artefact supports no clause: it is an inventory, not evidence for one.
+
+The Collector refuses a CBOM that holds secret key material (a `relatedCryptoMaterialProperties`
+`value` on anything but a public key), naming the `bom-ref`s and never the value. Remove the values
+and collect again. A CBOM may be at most 600 KB, so the record stays under the API's 1 MB.
+
+Run it on a schedule (step 11) and the inventory stays current. Complear OS accepts `cbom`
+artefacts from the version that lists the type; an older one refuses the record.
 
 ## 6. Image signature
 
@@ -358,7 +383,7 @@ The record (`schema/conformity-record.schema.json`, version 0.3):
 | `record_id`, `created_at`, `collector` | a unique id, UTC time, Collector version |
 | `subject` | name, version, provider, intended purpose, language |
 | `scopes[]` | per framework: `framework` (key, version), `method` (`facts_supplied`, `reader` or `supplied`), `answers` to its scoping questions, `clauses` in scope; for the AI Act also the facts and `tier` |
-| `artefacts[]` | `id` (`sbom-1`, `evaluation-2`, `classification-1`…), `type`, `title`, `supports` (`{framework, citation}` pairs), `source` (path + SHA-256), `data` |
+| `artefacts[]` | `id` (`sbom-1`, `cbom-1`, `evaluation-2`, `classification-1`…), `type`, `title`, `supports` (`{framework, citation}` pairs), `source` (path + SHA-256), `data` |
 | `limitations` | caveats, e.g. facts extracted by a language model, or an image signature that was not verified |
 
 **Gaps** are the clauses in a scope that no artefact `supports`. The Collector does not list
@@ -526,6 +551,7 @@ runs as a non-root user with a read-only root filesystem.
 - Only the EU AI Act is scoped by the Collector; other frameworks' scopes are carried as supplied.
 - The default clause tags are Complear's reading of the AI Act; change any artefact's `supports`
   in `product.json` if your assessment differs.
+- A CBOM is carried whole and may be at most 600 KB; the Collector does not run the scanner.
 - Not scoped: MDR class I devices that need a notified body, IVDR devices, general-purpose AI models.
 - Image signature checking is tested against a stub, and was checked end to end against the
   Collector's own release image on ghcr.io (keyless, 0.3.0): `verified: true` for the release
