@@ -12,7 +12,10 @@ info:
     A `cbom` artefact is not filed as an evidence item: Complear imports the cryptographic
     assets of the CycloneDX file it carries onto the branch the record lands on, under the same
     rules as an upload on that branch's Import page, and the artefact's outcome reports the
-    import. A refused CBOM fails that artefact only.
+    import. A record carries at most one. A CBOM that holds secret key material, or that cannot be
+    read to rule that out, refuses the whole record with `422` and nothing is stored; any other
+    refusal fails that artefact only, with its `reason`. A record in which an object repeats a key
+    is refused with `422` as well.
 
     Filing is idempotent per record: sending the same record again files nothing new
     (`duplicate`) but makes links a first delivery could not. A record whose artefact differs
@@ -214,6 +217,22 @@ components:
           description: |
             Present when the artefact is a signature of another artefact in the record: that
             artefact's id. The signature is recorded on its item, not filed as an item.
+        assets:
+          type: object
+          description: |
+            Present on an imported `cbom`: how many cryptographic assets were created, got a new
+            version, were updated while still waiting for review, or were unchanged, and how many
+            trust-store certificates were left out.
+          required: [created, versioned, updated, unchanged, trust_store]
+          properties:
+            created: {type: integer}
+            versioned: {type: integer}
+            updated: {type: integer}
+            unchanged: {type: integer}
+            trust_store: {type: integer}
+        reason:
+          type: string
+          description: Present on a `failed` `cbom`, why it was refused, in the uploader's language.
     ScopeComparison:
       type: object
       required: [framework, version, applied, differences]
