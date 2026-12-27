@@ -255,7 +255,7 @@ Then say how it was signed:
 | keyless, from CI (e.g. GitHub Actions) | `{"identity": "https://github.com/ORG/REPO/.github/workflows/release.yml@refs/heads/main", "issuer": "https://token.actions.githubusercontent.com"}` |
 
 For example, the Collector's own image is signed by
-`https://github.com/Complear/compliance-artifact-collector/.github/workflows/release-image.yml@refs/tags/v0.3.0`.
+`https://github.com/Complear/compliance-artifact-collector/.github/workflows/release-image.yml@refs/tags/v<version>`.
 
 The record says `verified: true`, `false` (the check failed; the Collector warns) or `null` (not
 checked: no cosign, or no key/identity given). Checking needs network access to your registry.
