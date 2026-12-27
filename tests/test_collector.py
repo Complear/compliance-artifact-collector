@@ -1,4 +1,6 @@
+import base64
 import copy
+import hashlib
 import io
 import json
 import shutil
@@ -18,6 +20,7 @@ from cac.__main__ import main
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE = ROOT / "examples" / "nodesight"
 CONFIG = json.loads((EXAMPLE / "product.json").read_text())
+FIXTURES = ROOT / "tests" / "fixtures"
 
 
 def AI(citation):
@@ -169,6 +172,61 @@ class CollectorTest(unittest.TestCase):
         config["evaluations"][0]["supports"] = ["Art.99(1)"]
         _, warnings = self.collect(config)
         self.assertTrue(any("Art.99(1)" in w for w in warnings))
+
+    def test_cbom_is_carried_whole_and_hash_bound(self):
+        config = copy.deepcopy(CONFIG)
+        config["cbom"] = "../../tests/fixtures/cbomkit-theia.cdx.json"
+        record, _ = self.collect(config)
+        [art] = [a for a in record["artefacts"] if a["type"] == "cbom"]
+        self.assertEqual(art["id"], "cbom-1")
+        self.assertEqual(art["data"]["assets"], 8)
+        self.assertEqual(art["data"]["spec_version"], "1.6")
+        raw = base64.b64decode(art["data"]["content_base64"])
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), art["source"]["sha256"])
+        self.assertEqual(raw, (FIXTURES / "cbomkit-theia.cdx.json").read_bytes())
+
+    def test_cbom_with_key_material_is_refused_without_echoing_it(self):
+        with self.assertRaises(ValueError) as caught:
+            c.cbom_artefact("secret-key.cdx.json", FIXTURES)
+        self.assertIn("key/firmware-signing", str(caught.exception))
+        self.assertNotIn("TEST-ONLY", str(caught.exception))
+
+    def test_cbom_public_key_value_is_not_a_secret(self):
+        doc = json.loads((FIXTURES / "secret-key.cdx.json").read_text())
+        doc["components"][1]["cryptoProperties"]["relatedCryptoMaterialProperties"]["type"] = "public-key"
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "cbom.json").write_text(json.dumps(doc))
+            self.assertEqual(c.cbom_artefact("cbom.json", Path(d))["data"]["assets"], 2)
+
+    def test_cbom_secret_check_fails_closed(self):
+        material = {"type": "private-key", "value": "TEST-ONLY-SECRET"}
+        cases = {
+            "duplicate": '{"bomFormat": "CycloneDX", "specVersion": "1.6", "components": [{"bom-ref": "k",'
+                         ' "cryptoProperties": {"relatedCryptoMaterialProperties": %s,'
+                         ' "relatedCryptoMaterialProperties": {"type": "public-key"}}}]}' % json.dumps(material),
+            "not_an_object": json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6",
+                                         "components": [{"bom-ref": "k", "cryptoProperties": {
+                                             "relatedCryptoMaterialProperties": [material]}}]}),
+            "private_as_public": json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.6",
+                                             "components": [{"bom-ref": "k", "cryptoProperties": {
+                                                 "relatedCryptoMaterialProperties": {
+                                                     "type": "public-key",
+                                                     "value": "-----BEGIN PRIVATE KEY-----TEST-ONLY-SECRET"}}}]}),
+        }
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in cases.items():
+                (Path(d) / name).write_text(text)
+                with self.subTest(name), self.assertRaises(ValueError) as caught:
+                    c.cbom_artefact(name, Path(d))
+                self.assertNotIn("TEST-ONLY", str(caught.exception))
+
+    def test_cbom_size_and_version_are_checked(self):
+        with mock.patch.object(c, "CBOM_MAX_BYTES", 100), self.assertRaisesRegex(ValueError, "at most 100"):
+            c.cbom_artefact("cbomkit-theia.cdx.json", FIXTURES)
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "old.json").write_text(json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.5"}))
+            with self.assertRaisesRegex(ValueError, "1.6 or 1.7"):
+                c.cbom_artefact("old.json", Path(d))
 
     def test_schema_rejects_malformed_artefact(self):
         record, _ = self.collect()

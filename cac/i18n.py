@@ -9,6 +9,7 @@ TITLES = {
     "en": {
         "tai_scan": "TAI Scan risk level: {level}",
         "sbom": "SBOM ({components} components, {models} models, {datasets} datasets)",
+        "cbom": "CBOM ({assets} cryptographic assets)",
         "signature_verified": "Image signature verified",
         "signature_failed": "Image signature FAILED verification",
         "signature_unchecked": "Image signature not checked",
@@ -21,6 +22,7 @@ TITLES = {
     "de": {
         "tai_scan": "TAI-Scan-Risikostufe: {level}",
         "sbom": "SBOM ({components} Komponenten, {models} Modelle, {datasets} Datensätze)",
+        "cbom": "CBOM ({assets} kryptografische Assets)",
         "signature_verified": "Image-Signatur verifiziert",
         "signature_failed": "Image-Signatur-Prüfung FEHLGESCHLAGEN",
         "signature_unchecked": "Image-Signatur nicht geprüft",
@@ -33,6 +35,7 @@ TITLES = {
     "fr": {
         "tai_scan": "Niveau de risque TAI Scan : {level}",
         "sbom": "SBOM ({components} composants, {models} modèles, {datasets} jeux de données)",
+        "cbom": "CBOM ({assets} actifs cryptographiques)",
         "signature_verified": "Signature de l'image vérifiée",
         "signature_failed": "ÉCHEC de la vérification de la signature de l'image",
         "signature_unchecked": "Signature de l'image non vérifiée",
@@ -45,6 +48,7 @@ TITLES = {
     "es": {
         "tai_scan": "Nivel de riesgo de TAI Scan: {level}",
         "sbom": "SBOM ({components} componentes, {models} modelos, {datasets} conjuntos de datos)",
+        "cbom": "CBOM ({assets} activos criptográficos)",
         "signature_verified": "Firma de la imagen verificada",
         "signature_failed": "Verificación de la firma de la imagen FALLIDA",
         "signature_unchecked": "Firma de la imagen no comprobada",
@@ -57,6 +61,7 @@ TITLES = {
     "it": {
         "tai_scan": "Livello di rischio TAI Scan: {level}",
         "sbom": "SBOM ({components} componenti, {models} modelli, {datasets} set di dati)",
+        "cbom": "CBOM ({assets} asset crittografici)",
         "signature_verified": "Firma dell'immagine verificata",
         "signature_failed": "Verifica della firma dell'immagine NON RIUSCITA",
         "signature_unchecked": "Firma dell'immagine non controllata",
@@ -69,6 +74,7 @@ TITLES = {
     "pt": {
         "tai_scan": "Nível de risco do TAI Scan: {level}",
         "sbom": "SBOM ({components} componentes, {models} modelos, {datasets} conjuntos de dados)",
+        "cbom": "CBOM ({assets} ativos criptográficos)",
         "signature_verified": "Assinatura da imagem verificada",
         "signature_failed": "Verificação da assinatura da imagem FALHOU",
         "signature_unchecked": "Assinatura da imagem não verificada",
@@ -81,6 +87,7 @@ TITLES = {
     "nl": {
         "tai_scan": "TAI Scan-risiconiveau: {level}",
         "sbom": "SBOM ({components} componenten, {models} modellen, {datasets} datasets)",
+        "cbom": "CBOM ({assets} cryptografische assets)",
         "signature_verified": "Image-handtekening geverifieerd",
         "signature_failed": "Verificatie van image-handtekening MISLUKT",
         "signature_unchecked": "Image-handtekening niet gecontroleerd",
@@ -93,6 +100,7 @@ TITLES = {
     "pl": {
         "tai_scan": "Poziom ryzyka TAI Scan: {level}",
         "sbom": "SBOM ({components} komponentów, {models} modeli, {datasets} zbiorów danych)",
+        "cbom": "CBOM (zasoby kryptograficzne: {assets})",
         "signature_verified": "Podpis obrazu zweryfikowany",
         "signature_failed": "Weryfikacja podpisu obrazu NIEUDANA",
         "signature_unchecked": "Podpis obrazu niesprawdzony",
