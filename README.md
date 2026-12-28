@@ -239,6 +239,47 @@ collect again. A CBOM may be at most 600 KB, so the record stays under the API's
 Run it on a schedule (step 11) and the inventory stays current. Complear OS accepts `cbom`
 artefacts from the version that lists the type; an older one refuses the record.
 
+### What your TLS servers accept
+
+A code scan shows what your software can do; a server shows what it actually accepts. `tls-probe`
+asks each server you list, and writes what it found as a CBOM:
+
+```sh
+python -m cac tls-probe endpoints.json --out tls.cdx.json
+```
+
+```json
+[
+  {"host": "api.nodesight.example"},
+  {"host": "10.0.4.12", "port": 8443, "sni": "internal.nodesight.example", "ca_file": "internal-ca.pem"}
+]
+```
+
+Only `host` is required; `port` defaults to 443, `sni` to the host, and `ca_file` (relative to the
+file) adds a CA to the system store for the certificate check. For each server, one at a time:
+
+- one handshake per TLS version, 1.0 to 1.3, recording the cipher suite each one negotiated;
+- on 1.2 and 1.3, one handshake per key-exchange group, offering that group alone, from the
+  classical curves to the ML-KEM hybrids such as `X25519MLKEM768` (ML-KEM groups exist in 1.3
+  only), limited to the groups your OpenSSL knows;
+- the certificate's SHA-256 fingerprint, subject, issuer, serial number and dates, an expired one
+  included, and whether it verifies against the system store and `ca_file` for `sni`.
+
+That is up to about 25 handshakes per server, with a 5-second timeout each and no retries. An
+intrusion-detection system may notice them. Nothing else is probed: no port scan, no discovery.
+The file holds no key material.
+
+Each server and version is a `protocol` component (`TLSv1.2`, with `tlsGroups` on its cipher suite)
+with the occurrence `tls://host:port`; each distinct certificate is a `certificate` component with
+an occurrence per server that serves it. A server that does not answer, or refuses every version,
+is listed in `metadata.properties` as `complear:tls:unreachable`; a certificate that does not
+verify, as `complear:tls:unverified`. An unchanged server gives a byte-identical file. Point
+`"cbom"` at `tls.cdx.json` to carry it.
+
+`tls-probe` needs Python 3.15 (the image has it). It offers TLS 1.0 and 1.1 at OpenSSL security
+level 0, so old versions are found rather than hidden by the client; this was checked against
+OpenSSL 3.5 (the image) and 4.1.
+
 ## 6. Image signature
 
 Give the image and its **digest** (never only a tag; tags can be moved):
@@ -553,7 +594,10 @@ runs as a non-root user with a read-only root filesystem.
 - Only the EU AI Act is scoped by the Collector; other frameworks' scopes are carried as supplied.
 - The default clause tags are Complear's reading of the AI Act; change any artefact's `supports`
   in `product.json` if your assessment differs.
-- A CBOM is carried whole and may be at most 600 KB; the Collector does not run the scanner.
+- A CBOM is carried whole and may be at most 600 KB; the Collector does not run the code scanner.
+- `tls-probe` sees only the servers you list, from where it runs. On TLS 1.2 with an ECDSA
+  certificate, a group the server ranks below the certificate's own curve is not seen. A record
+  holds one CBOM: the probe's file and a code scan cannot yet be carried together.
 - Not scoped: MDR class I devices that need a notified body, IVDR devices, general-purpose AI models.
 - Image signature checking is tested against a stub, and was checked end to end against the
   Collector's own release image on ghcr.io (keyless, 0.3.0): `verified: true` for the release

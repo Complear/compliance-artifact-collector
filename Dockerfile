@@ -2,7 +2,7 @@
 #   docker build --build-context benchmark=../aiod-compliance-benchmark -t compliance-artifact-collector:0.5.0 .
 FROM ghcr.io/sigstore/cosign/cosign:v2.4.1 AS cosign
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 LABEL org.opencontainers.image.source="https://github.com/Complear/compliance-artifact-collector" \
       org.opencontainers.image.description="Compliance Artifact Collector: one conformity record from an AI system's compliance evidence" \
       org.opencontainers.image.licenses="Apache-2.0"
