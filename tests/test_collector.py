@@ -228,6 +228,78 @@ class CollectorTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "1.6 or 1.7"):
                 c.cbom_artefact("old.json", Path(d))
 
+    def merge(self, *docs):
+        """The merged document and its artefact, through `collect`."""
+        with tempfile.TemporaryDirectory() as d:
+            names = [f"{i}.cdx.json" for i in range(len(docs))]
+            for name, doc in zip(names, docs):
+                (Path(d) / name).write_text(json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.7", **doc}))
+            config = {"subject": CONFIG["subject"], "frameworks": [], "cbom": names}
+            (Path(d) / "out").mkdir()
+            record, _ = c.collect(config, base=Path(d), cbom_out=Path(d) / "out" / "r.json.cbom.cdx.json")
+            [art] = record["artefacts"]
+            raw = (Path(d) / art["source"]["path"]).read_bytes()
+        self.assertEqual(art["source"]["path"], "out/r.json.cbom.cdx.json")
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), art["source"]["sha256"])
+        self.assertEqual(base64.b64decode(art["data"]["content_base64"]), raw)
+        return json.loads(raw), art, record
+
+    def test_cbom_files_merge_and_only_a_clashing_bom_ref_changes(self):
+        def asset(ref, name, **crypto):
+            return {"type": "cryptographic-asset", "bom-ref": ref, "name": name,
+                    "cryptoProperties": {"assetType": "protocol", **crypto}}
+
+        scan = {"components": [asset("tls", "tls"), asset("u-1", "key@u-1")]}
+        probe = {"components": [asset("tls", "tls", protocolProperties={"cryptoRefArray": ["tls", "cert"]}),
+                                asset("cert", "leaf")],
+                 "dependencies": [{"ref": "tls", "dependsOn": ["cert"]}], "signature": {"value": "x"}}
+        doc, art, _ = self.merge(scan, probe)
+        self.assertEqual([x["bom-ref"] for x in doc["components"]], ["tls", "u-1", "cbom-2:tls", "cert"])
+        self.assertEqual([x["name"] for x in doc["components"]], ["tls", "key@u-1", "tls", "leaf"])
+        self.assertEqual(doc["components"][2]["cryptoProperties"]["protocolProperties"]["cryptoRefArray"],
+                         ["cbom-2:tls", "cert"])
+        self.assertEqual(doc["dependencies"], [{"ref": "cbom-2:tls", "dependsOn": ["cert"]}])
+        self.assertEqual((art["data"]["assets"], art["data"]["spec_version"]), (4, "1.7"))
+        self.assertNotIn("signature", doc)
+
+    def test_merged_assets_keep_the_package_their_own_file_gave_them(self):
+        def asset(ref):
+            return {"type": "cryptographic-asset", "bom-ref": ref, "name": ref, "cryptoProperties": {"assetType": "algorithm"}}
+
+        app = {"type": "application", "name": "app", "bom-ref": "app", "purl": "pkg:oci/app"}
+        lib = {"type": "library", "name": "lib", "bom-ref": "lib", "purl": "pkg:generic/lib"}
+        unnamed = {k: v for k, v in asset("sha").items() if k != "bom-ref"}
+        scan = {"metadata": {"component": app}, "components": [asset("aes"), unnamed, lib],
+                "dependencies": [{"ref": "app", "dependsOn": ["lib", "aes"]}, {"ref": "lib", "provides": ["aes"]}]}
+        doc, _, _ = self.merge(scan, {"components": [asset("probed")]})
+        refs = {x["name"]: x["bom-ref"] for x in doc["components"]}
+        # The library comes first, so it still owns `aes`; the subject owns the rest of its own file only.
+        self.assertEqual(doc["dependencies"], [{"ref": "lib", "provides": ["aes"]},
+                                               {"ref": "app", "dependsOn": ["lib", "aes", refs["sha"]]}])
+        self.assertIn(app, doc["components"])
+        self.assertNotIn("component", doc["metadata"])
+
+    def test_a_malformed_file_is_refused_not_a_crash(self):
+        for bad in ({"metadata": [1]}, {"metadata": "x"}, {"dependencies": ["x"], "metadata": {"component": {"name": "a"}}}):
+            with self.subTest(bad), self.assertRaisesRegex(ValueError, "cannot merge"):
+                self.merge({}, bad)
+
+    def test_tls_probe_notes_become_limitations_of_the_record(self):
+        props = [{"name": "complear:tls:unreachable", "value": "a.test:443"},
+                 {"name": "complear:tls:unverified", "value": "b.test:443"}, {"name": "other", "value": "c"}]
+        _, _, record = self.merge({}, {"metadata": {"properties": props}})
+        self.assertEqual([n.split(" ")[:2] for n in record["limitations"]], [["cbom-1:", "a.test:443"], ["cbom-1:", "b.test:443"]])
+
+    def test_a_list_of_one_is_carried_unchanged_and_a_secret_in_any_file_is_refused(self):
+        config = {"subject": CONFIG["subject"], "frameworks": [], "cbom": ["cbomkit-theia.cdx.json"]}
+        record, _ = c.collect(config, base=FIXTURES)
+        self.assertEqual(record["artefacts"][0]["source"]["path"], "cbomkit-theia.cdx.json")
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(ValueError) as caught:
+            config["cbom"].append("secret-key.cdx.json")
+            c.collect(config, base=FIXTURES, cbom_out=Path(d) / "m.json")
+        self.assertIn("key/firmware-signing", str(caught.exception))
+        self.assertNotIn("TEST-ONLY", str(caught.exception))
+
     def test_schema_rejects_malformed_artefact(self):
         record, _ = self.collect()
         record["artefacts"][1]["data"]["digest"] = "latest"
