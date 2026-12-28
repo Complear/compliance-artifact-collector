@@ -265,7 +265,7 @@ file) adds a CA to the system store for the certificate check. For each server, 
 - the certificate's SHA-256 fingerprint, subject, issuer, serial number and dates, an expired one
   included, and whether it verifies against the system store and `ca_file` for `sni`.
 
-That is up to about 25 handshakes per server, with a 5-second timeout each and no retries. An
+That is about 25 to 32 handshakes per server, with a 5-second timeout each. An
 intrusion-detection system may notice them. Nothing else is probed: no port scan, no discovery.
 The file holds no key material.
 
