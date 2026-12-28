@@ -26,7 +26,14 @@ def main(argv=None):
     push.add_argument("--test-results", action="append", default=[], metavar="REPORT",
                       help="a JUnit XML or CTRF JSON report; repeatable. One Result per test case on the Design"
                            " Verification it names. The run comes from CAC_RUN_ID (or GitHub Actions / GitLab CI)")
+    tls = sub.add_parser("tls-probe", help="the TLS versions, groups and certificate each listed server accepts, as a"
+                                           " CBOM for \"cbom\" in product.json (Python 3.15+)")
+    tls.add_argument("endpoints", help='a JSON list of {"host", "port", "sni", "ca_file"}; only host is required')
+    tls.add_argument("--out", required=True)
     a = p.parse_args(argv)
+
+    if a.command == "tls-probe":
+        return _tls_probe(a.endpoints, a.out)
 
     if a.command == "push":
         return _push(a.record, a.test_results)
@@ -60,6 +67,29 @@ def main(argv=None):
         except RuntimeError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
+    return 0
+
+
+def _tls_probe(endpoints, out):
+    if sys.version_info < (3, 15):
+        print(f"error: tls-probe needs Python 3.15 or later (SSLContext.set_groups); this is {sys.version.split()[0]}",
+              file=sys.stderr)
+        return 1
+    from cac import tls_probe
+
+    try:
+        doc = tls_probe.run(endpoints, out)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    props = doc["metadata"].get("properties", [])
+    for kind in ("unreachable", "unverified"):
+        for prop in props:
+            if prop["name"] == f"complear:tls:{kind}":
+                print(f"warning: {prop['value']}: {'not reachable' if kind == 'unreachable' else 'certificate not verified'}",
+                      file=sys.stderr)
+    protocols = sum(1 for comp in doc["components"] if comp["cryptoProperties"]["assetType"] == "protocol")
+    print(f"{out}: {protocols} TLS versions accepted across the reachable endpoints")
     return 0
 
 
