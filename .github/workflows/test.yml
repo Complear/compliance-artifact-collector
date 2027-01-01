@@ -1,0 +1,43 @@
+# Builds the image as a release does and runs the tests in it: tls-probe needs its Python 3.15, and
+# its tests are skipped on an older one.
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Benchmark (rule engine used for AI Act scoping)
+        uses: actions/checkout@v4
+        with:
+          repository: Complear/aiod-compliance-benchmark
+          # Keep equal to the ref in release-image.yml, so that what is tested is what is released.
+          ref: 6010f1134c573b9e7a91b3c78b1691a92be348df
+          path: benchmark
+      - name: Build the image
+        run: docker build --build-context benchmark=benchmark -t collector:test .
+      - name: Run the tests
+        run: |
+          set -o pipefail
+          docker run --rm -v "$PWD:/app:ro" -w /app --entrypoint python collector:test \
+            -m unittest discover -s tests -t . 2>&1 | tee tests.log
+          if grep -q 'skipped=' tests.log; then echo "::error::tests were skipped"; exit 1; fi
+      - name: Collect and validate the example
+        run: |
+          mkdir out && chmod 777 out
+          docker run --rm -v "$PWD/examples:/work/examples:ro" -v "$PWD/out:/work/out" collector:test \
+            collect examples/nodesight/product.json --out out/record.json
+          docker run --rm -v "$PWD/out:/work/out:ro" collector:test validate out/record.json
