@@ -273,8 +273,24 @@ Each server and version is a `protocol` component (`TLSv1.2`, with `tlsGroups` o
 with the occurrence `tls://host:port`; each distinct certificate is a `certificate` component with
 an occurrence per server that serves it. A server that does not answer, or refuses every version,
 is listed in `metadata.properties` as `complear:tls:unreachable`; a certificate that does not
-verify, as `complear:tls:unverified`. An unchanged server gives a byte-identical file. Point
-`"cbom"` at `tls.cdx.json` to carry it.
+verify, as `complear:tls:unverified`. The record repeats both in its `limitations`. An unchanged
+server gives a byte-identical file.
+
+### A code scan and the probe in one record
+
+A record holds one CBOM. Name several files and `collect` merges them:
+
+```json
+"cbom": ["cbom.cdx.json", "tls.cdx.json"]
+```
+
+The merged CycloneDX 1.7 file is written beside the record as `<out>.cbom.cdx.json`; the artefact's
+`source` names it and hashes it, so keep it with the record. Every list in the files is kept
+(components, dependencies and so on), and each asset still belongs to the package its own file gave
+it. A `bom-ref` changes only when two files use the same one. A file's own signature, serial number
+and timestamp are dropped, since they describe the file before the merge. A single file is carried
+unchanged. The key material check runs on each file, and the 600 KB limit applies to each file and
+to the merged one.
 
 `tls-probe` needs Python 3.15 (the image has it). It offers TLS 1.0 and 1.1 at OpenSSL security
 level 0, so old versions are found rather than hidden by the client; this was checked against
@@ -552,7 +568,10 @@ conformity-record:
 The record is kept as a job artefact. Optional CI/CD variables: `CAC_SIGN_KEY` (a *File* variable
 with a cosign key) and `COSIGN_PASSWORD`; `CAC_PUSH: "true"` with `COMPLEAR_URL` and
 `COMPLEAR_UPLOAD_KEY`; `CAC_TEST_RESULTS` (report paths) with `COMPLEAR_TEST_RESULTS_KEY`;
-`TAI_TOKEN`.
+`TAI_TOKEN`; `CAC_TLS_ENDPOINTS` (a list of TLS servers, step 5a), which runs `tls-probe` first and
+writes `tls.cdx.json` beside product.json, whose `"cbom"` must name it, or the job stops.
+
+To keep the inventory current, run the job on a schedule: `tls-probe`, then `collect`, then `push`.
 
 **Kubernetes.** `charts/compliance-artifact-collector` runs the Collector as a Job, or as a
 CronJob with `cronJob.enabled=true`. The input folder (product.json and the files it names) comes
@@ -596,8 +615,7 @@ runs as a non-root user with a read-only root filesystem.
   in `product.json` if your assessment differs.
 - A CBOM is carried whole and may be at most 600 KB; the Collector does not run the code scanner.
 - `tls-probe` sees only the servers you list, from where it runs. On TLS 1.2 with an ECDSA
-  certificate, a group the server ranks below the certificate's own curve is not seen. A record
-  holds one CBOM: the probe's file and a code scan cannot yet be carried together.
+  certificate, a group the server ranks below the certificate's own curve is not seen.
 - Not scoped: MDR class I devices that need a notified body, IVDR devices, general-purpose AI models.
 - Image signature checking is tested against a stub, and was checked end to end against the
   Collector's own release image on ghcr.io (keyless, 0.3.0): `verified: true` for the release

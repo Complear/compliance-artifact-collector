@@ -9,7 +9,8 @@ product.json names the subject and the artefact files (paths are relative to pro
      "frameworks": ["eu_ai_act"],        # built-in scoping (default); only the EU AI Act ships open
      "scopes": [{"framework": {"key", "version"}, "answers", "clauses"}],  # other frameworks, decided elsewhere
      "sbom": "sbom.cdx.json",            # CycloneDX JSON, e.g. `syft <image> -o cyclonedx-json`
-     "cbom": "cbom.cdx.json",            # CycloneDX 1.6/1.7 CBOM, e.g. from cbomkit-theia or sonar-cryptography
+     "cbom": "cbom.cdx.json",            # CycloneDX 1.6/1.7 CBOM, e.g. from cbomkit-theia or sonar-cryptography;
+                                         # or a list of them, merged into <out>.cbom.cdx.json
      "image": {"ref": "...", "digest": "sha256:...", "cosign": {"key": "cosign.pub"}
                                                   # or {"identity": "...", "issuer": "..."};
                                                   # optional "tlog": false or "rekor_url": "https://..."},
@@ -214,8 +215,8 @@ def _holds_secret(holder):
     return present
 
 
-def cbom_artefact(path, base, lang="en"):
-    """A CycloneDX cryptographic bill of materials, carried whole for the consumer to import.
+def _read_cbom(path, base):
+    """(bytes, document) of a CycloneDX 1.6 or 1.7 CBOM that is small enough and holds no secret.
 
     Secret key material never goes into a record: a related-crypto-material entry with a `value`
     that is not a public key refuses the file, naming its bom-refs and never the value.
@@ -232,11 +233,137 @@ def cbom_artefact(path, base, lang="en"):
     secrets = [h.get("bom-ref", "(no bom-ref)") for h in _crypto_holders(doc) if _holds_secret(h)]
     if secrets:
         raise ValueError(f"{path}: holds key material at {', '.join(secrets)}; remove the values before collecting")
+    return raw, doc
+
+
+def cbom_artefact(path, base, lang="en"):
+    """A CycloneDX cryptographic bill of materials, carried whole for the consumer to import."""
+    raw, doc = _read_cbom(path, base)
     assets = sum(1 for h in _crypto_holders(doc) if h.get("type") == "cryptographic-asset")
     data = {"format": "CycloneDX", "spec_version": doc["specVersion"], "assets": assets,
             "content_base64": base64.b64encode(raw).decode("ascii")}
-    return {"type": "cbom", "title": title(lang, "cbom", assets=assets), "supports": [],
-            "source": _source(path, base), "data": data}
+    art = {"type": "cbom", "title": title(lang, "cbom", assets=assets), "supports": [],
+           "source": _source(path, base), "data": data}
+    notes = _tls_limitations(doc)
+    return {**art, "limitations": notes} if notes else art
+
+
+def _tls_limitations(doc):
+    """What `tls-probe` could not see or verify, as limitations of the record."""
+    said = {"complear:tls:unreachable": "did not answer the TLS probe; nothing is known about it from this run.",
+            "complear:tls:unverified": "serves a certificate that the TLS probe could not verify."}
+    metadata = doc.get("metadata")
+    props = metadata.get("properties") if isinstance(metadata, dict) else None
+    return [f"{p.get('value')} {said[p['name']]}" for p in (props if isinstance(props, list) else [])
+            if isinstance(p, dict) and p.get("name") in said]
+
+
+# The CycloneDX 1.6 and 1.7 properties that name a bom-ref of the same document.
+CBOM_REF_KEYS = {"bom-ref", "ref", "dependsOn", "provides", "dependencies", "vulnerabilities", "assemblies", "subjects",
+                 "algorithm", "algorithms", "algorithmRef", "cryptoRefArray", "signatureAlgorithmRef",
+                 "subjectPublicKeyRef", "tools", "attributedTo", "process", "asserter", "patentRefs", "members"}
+
+
+def _bom_refs(node):
+    if isinstance(node, dict):
+        if isinstance(node.get("bom-ref"), str):
+            yield node["bom-ref"]
+        node = list(node.values())
+    if isinstance(node, list):
+        for value in node:
+            yield from _bom_refs(value)
+
+
+def _rename_refs(node, new, key=None):
+    """`node` with each reference in `new` renamed; a name or value that merely equals one is kept."""
+    if isinstance(node, dict):
+        return {k: _rename_refs(v, new, k) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_rename_refs(v, new, key) for v in node]
+    return new.get(node, node) if key in CBOM_REF_KEYS and isinstance(node, str) else node
+
+
+def _tool_components(tools):
+    """`metadata.tools` as components; before CycloneDX 1.5 it was a plain list."""
+    if isinstance(tools, dict):
+        return tools.get("components", [])
+    return [{"type": "application", **{k: t[k] for k in ("name", "version") if k in t}} for t in tools if "name" in t]
+
+
+def _subject_to_component(doc, subject, new_ref):
+    """Make `subject` a component of `doc` that depends on every asset in it."""
+    assets = [h for h in _crypto_holders(doc.get("components", [])) if h.get("type") == "cryptographic-asset"]
+    for h in [subject, *assets]:
+        h["bom-ref"] = h.get("bom-ref") or new_ref()
+    deps = doc.get("dependencies", [])
+    own = [d for d in deps if d.get("ref") == subject["bom-ref"]]
+    targets = [t for d in own for t in d.get("dependsOn", [])] + [h["bom-ref"] for h in assets]
+    entry = {"ref": subject["bom-ref"], "dependsOn": list(dict.fromkeys(targets))}
+    provides = list(dict.fromkeys(t for d in own for t in d.get("provides", [])))
+    if provides:
+        entry["provides"] = provides
+    # Last, so a library that provides an asset is still named before the subject.
+    doc["dependencies"] = [d for d in deps if d not in own] + [entry]
+    doc["components"] = [*doc.get("components", []), subject]
+
+
+def merge_cboms(docs):
+    """One CycloneDX 1.7 document holding every list of `docs` (components, dependencies...).
+
+    A consumer must read each asset as it would from its own file, or a merged run and a single one
+    give it two identities. So a bom-ref changes only when an earlier file uses it (scanners put it
+    in names: `key@<bom-ref>`), and each file's subject, which its assets belong to when no
+    dependency says otherwise, becomes a component that depends on them. A document's signature,
+    serial number and timestamp do not survive: they are about a file that no longer exists.
+    """
+    taken, tools, props, lists = set(), [], [], {"components": [], "dependencies": []}
+
+    def fresh(ref, n):
+        while ref in taken:
+            ref = f"cbom-{n}:{ref}"
+        taken.add(ref)
+        return ref
+
+    for n, doc in enumerate(docs, 1):
+        own = list(dict.fromkeys(_bom_refs(doc)))
+        clashes = [r for r in own if r in taken]
+        taken.update(own)
+        doc = _rename_refs(doc, {r: fresh(r, n) for r in clashes})
+        meta = doc.get("metadata") or {}
+        tools += _tool_components(meta.get("tools") or [])
+        props += meta.get("properties", [])
+        if meta.get("component"):
+            _subject_to_component(doc, meta["component"], lambda: fresh("ref", n))
+        for key, value in doc.items():
+            if isinstance(value, list):
+                lists.setdefault(key, []).extend(value)
+
+    def unique(items):
+        return list({json.dumps(i, sort_keys=True): i for i in items}.values())
+
+    metadata = {"tools": {"components": unique([*tools, {"type": "application", "name": "compliance-artifact-collector",
+                                                         "version": __version__}])}}
+    if props:
+        metadata["properties"] = props
+    return {"bomFormat": "CycloneDX", "specVersion": "1.7", "version": 1, "metadata": metadata,
+            **{k: unique(v) for k, v in lists.items()}}
+
+
+def _merged_cbom(paths, base, out):
+    """Merge the files `paths` into `out`; returns its path relative to `base`, for the artefact's source."""
+    if not all(isinstance(p, str) for p in paths):
+        raise ValueError("cbom: expected a file or a list of files")
+    if len(paths) == 1:
+        return paths[0]
+    if out is None:
+        raise ValueError("cbom: several files need a place to write the merged one")
+    docs = [_read_cbom(p, base)[1] for p in paths]
+    try:
+        doc = merge_cboms(docs)
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise ValueError(f"cbom: cannot merge, a file does not follow the CycloneDX schema ({exc})") from None
+    Path(out).write_text(json.dumps(doc, separators=(",", ":"), ensure_ascii=False) + "\n", encoding="utf-8")
+    return os.path.relpath(out, base)
 
 
 def _run(cmd):
@@ -458,8 +585,10 @@ def classification_artefact(item, scope_blocks, lang="en", client=None, today=No
     return art
 
 
-def collect(config, base=Path("."), read=None, run=_run, which=shutil.which, now=None):
-    """Returns (record, warnings). Raises ValueError or jsonschema.ValidationError on bad input."""
+def collect(config, base=Path("."), read=None, run=_run, which=shutil.which, now=None, cbom_out=None):
+    """Returns (record, warnings). Raises ValueError or jsonschema.ValidationError on bad input.
+
+    Several `"cbom"` files are merged into the file `cbom_out`."""
     base = Path(base)
     lang = config["subject"].get("language", "en")
     scope_blocks, limitations = scopes(config, read)
@@ -467,7 +596,9 @@ def collect(config, base=Path("."), read=None, run=_run, which=shutil.which, now
     if config.get("sbom"):
         artefacts.append(sbom_artefact(config["sbom"], base, lang))
     if config.get("cbom"):
-        artefacts.append(cbom_artefact(config["cbom"], base, lang))
+        cbom = config["cbom"]
+        path = _merged_cbom(cbom, base, cbom_out) if isinstance(cbom, list) else cbom
+        artefacts.append(cbom_artefact(path, base, lang))
     if config.get("image"):
         artefacts.append(signature_artefact(config["image"], base, run, which, lang))
     artefacts += [evaluation_artefact(e, base, lang) for e in config.get("evaluations", [])]

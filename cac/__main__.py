@@ -48,15 +48,16 @@ def main(argv=None):
         return 0
 
     config_path = Path(a.config)
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     try:
-        record, warnings = c.collect(json.loads(config_path.read_text()), base=config_path.parent)
+        record, warnings = c.collect(json.loads(config_path.read_text()), base=config_path.parent,
+                                     cbom_out=f"{out}.cbom.cdx.json")
     except (ValueError, KeyError, jsonschema.ValidationError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     for w in warnings:
         print(f"warning: {w}", file=sys.stderr)
-    out = Path(a.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
     scoped = ", ".join(f"{s['framework']['key']} {len(s['clauses'])} clauses" + (f" (tier {s['tier']})" if "tier" in s else "")
                        for s in record["scopes"])

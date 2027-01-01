@@ -10,7 +10,9 @@
 # Optional CI/CD variables (mark keys and passwords masked):
 #   CAC_SIGN_KEY (a File variable holding a cosign private key), COSIGN_PASSWORD,
 #   CAC_PUSH=true with COMPLEAR_URL and COMPLEAR_UPLOAD_KEY, TAI_TOKEN;
-#   CAC_TEST_RESULTS (report paths, space-separated) with COMPLEAR_URL and COMPLEAR_TEST_RESULTS_KEY.
+#   CAC_TEST_RESULTS (report paths, space-separated) with COMPLEAR_URL and COMPLEAR_TEST_RESULTS_KEY;
+#   CAC_TLS_ENDPOINTS (a JSON list of TLS servers to probe) writes tls.cdx.json beside product.json,
+#   whose "cbom" must name it.
 
 .compliance-artifact-collector:
   image:
@@ -22,10 +24,19 @@
     CAC_VALIDATE: "true"
     CAC_PUSH: "false"
     CAC_TEST_RESULTS: ""
+    CAC_TLS_ENDPOINTS: ""
     CAC_TRANSPARENCY_LOG: "false"
   script:
     - export PYTHONPATH=/app HOME=/tmp
     - mkdir -p "$(dirname "$CAC_OUT")"
+    - |
+      if [ -n "$CAC_TLS_ENDPOINTS" ]; then
+        if ! grep -q 'tls\.cdx\.json' "$CAC_PRODUCT"; then
+          echo "error: CAC_TLS_ENDPOINTS is set, but \"cbom\" in $CAC_PRODUCT does not name tls.cdx.json" >&2
+          exit 1
+        fi
+        python -m cac tls-probe "$CAC_TLS_ENDPOINTS" --out "$(dirname "$CAC_PRODUCT")/tls.cdx.json"
+      fi
     - |
       sign=""
       if [ -n "${CAC_SIGN_KEY:-}" ]; then
@@ -44,4 +55,5 @@
     paths:
       - $CAC_OUT
       - $CAC_OUT.bundle
+      - $CAC_OUT.cbom.cdx.json
     expire_in: 1 year
