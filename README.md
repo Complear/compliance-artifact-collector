@@ -569,7 +569,7 @@ The record is kept as a job artefact. Optional CI/CD variables: `CAC_SIGN_KEY` (
 with a cosign key) and `COSIGN_PASSWORD`; `CAC_PUSH: "true"` with `COMPLEAR_URL` and
 `COMPLEAR_UPLOAD_KEY`; `CAC_TEST_RESULTS` (report paths) with `COMPLEAR_TEST_RESULTS_KEY`;
 `TAI_TOKEN`; `CAC_TLS_ENDPOINTS` (a list of TLS servers, step 5a), which runs `tls-probe` first and
-writes `tls.cdx.json` beside product.json, whose `"cbom"` must name it.
+writes `tls.cdx.json` beside product.json, whose `"cbom"` must name it, or the job stops.
 
 To keep the inventory current, run the job on a schedule: `tls-probe`, then `collect`, then `push`.
 

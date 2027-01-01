@@ -31,6 +31,10 @@
     - mkdir -p "$(dirname "$CAC_OUT")"
     - |
       if [ -n "$CAC_TLS_ENDPOINTS" ]; then
+        if ! grep -q 'tls\.cdx\.json' "$CAC_PRODUCT"; then
+          echo "error: CAC_TLS_ENDPOINTS is set, but \"cbom\" in $CAC_PRODUCT does not name tls.cdx.json" >&2
+          exit 1
+        fi
         python -m cac tls-probe "$CAC_TLS_ENDPOINTS" --out "$(dirname "$CAC_PRODUCT")/tls.cdx.json"
       fi
     - |
