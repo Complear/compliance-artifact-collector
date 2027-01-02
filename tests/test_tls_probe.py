@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import warnings
 from contextlib import redirect_stderr, redirect_stdout
@@ -216,6 +217,42 @@ class TlsProbeTest(unittest.TestCase):
                 protocol = t.cbom([ep], [r])["components"][-1]
                 self.assertEqual(protocol["properties"], [{"name": "complear:tls:dh-key-exchange", "value": "768"}])
         sock.close()
+
+    def test_a_hostile_server_neither_stops_the_run_nor_holds_it(self):
+        def serve(sock, reply):
+            while True:
+                try:
+                    conn, _ = sock.accept()
+                except OSError:
+                    return
+                with conn:
+                    try:
+                        conn.recv(65536)
+                        reply(conn)
+                    except OSError:
+                        pass
+
+        def trickle(conn):  # a record of 16,000 bytes that never ends
+            conn.sendall(b"\x16\x03\x03\x3e\x80")
+            while True:
+                conn.sendall(b"\x00")
+                time.sleep(0.02)
+
+        body = lambda kind, b: bytes((kind,)) + len(b).to_bytes(3) + b
+        flight = (body(2, b"\x03\x03" + bytes(32) + b"\x00\x00\x33\x00") + body(11, b"\0\0\x07\0\0\x04junk")
+                  + body(12, b"\x00\x60" + b"\xff" * 96))
+        broken = lambda conn: conn.sendall(b"\x16\x03\x03" + len(flight).to_bytes(2) + flight)
+        for reply in (trickle, broken):
+            with self.subTest(reply=reply), mock.patch.object(t, "TIMEOUT", 0.2):
+                sock = socket.create_server(("127.0.0.1", 0))
+                threading.Thread(target=serve, args=(sock, reply), daemon=True).start()
+                ep = {"host": "127.0.0.1", "port": sock.getsockname()[1], "sni": "x", "ca_file": None}
+                started = time.monotonic()
+                self.assertIsNone(t._dh(ep, "1.2", "TLSv1_2"))
+                self.assertLess(time.monotonic() - started, 5)
+                if reply is broken:
+                    self.assertIsNone(t.probe(ep))
+                sock.close()
 
     def test_a_suite_the_server_prefers_hides_no_curve(self):
         V = ssl.TLSVersion

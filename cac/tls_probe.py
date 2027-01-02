@@ -15,6 +15,7 @@ import ipaddress
 import json
 import socket
 import ssl
+import time
 import warnings
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,6 +23,8 @@ from pathlib import Path
 from cac import __version__
 
 TIMEOUT = 5
+# The most bytes read of a handshake, far above any certificate chain.
+MAX_HANDSHAKE = 256 * 1024
 VERSIONS = (("1.0", "TLSv1"), ("1.1", "TLSv1_1"), ("1.2", "TLSv1_2"), ("1.3", "TLSv1_3"))
 # The TLS named groups (IANA names) among Complear OS's key-exchange options. ML-KEM groups exist
 # in TLS 1.3 only.
@@ -127,9 +130,10 @@ def _dh(ep, name, attr, group="secp256r1"):
         sock = socket.create_connection((ep["host"], ep["port"]), timeout=TIMEOUT)
     except OSError as exc:
         raise Unreachable(str(exc)) from None
+    deadline = time.monotonic() + 3 * TIMEOUT  # a server that sends a byte at a time never times out
     with sock:
         try:
-            while True:
+            while time.monotonic() < deadline and len(raw) < MAX_HANDSHAKE:
                 try:
                     tls.do_handshake()
                     break
@@ -142,7 +146,13 @@ def _dh(ep, name, attr, group="secp256r1"):
                 received.write(data)
         except OSError:  # ssl.SSLError is one
             pass
-    return _dh_exchange(raw, name, {c["id"] & 0xFFFF: c["name"] for c in ctx.get_ciphers()})
+    found = _dh_exchange(raw, name, {c["id"] & 0xFFFF: c["name"] for c in ctx.get_ciphers()})
+    try:  # the handshake may have stopped before OpenSSL read the certificate
+        if found:
+            ctx.load_verify_locations(cadata=found[1])
+    except ssl.SSLError:
+        return None
+    return found
 
 
 def _dh_exchange(raw, name, suites):
