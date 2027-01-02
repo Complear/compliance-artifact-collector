@@ -1,10 +1,10 @@
 {
   "schema_version": "0.3",
-  "record_id": "0e1d9065-866a-448a-b61a-7a248965028b",
-  "created_at": "2027-01-02T11:50:50+00:00",
+  "record_id": "e0e10c7a-d79c-42cd-b43e-524d447edc7d",
+  "created_at": "2027-01-02T14:15:57+00:00",
   "collector": {
     "name": "compliance-artifact-collector",
-    "version": "0.6.0"
+    "version": "0.7.0"
   },
   "subject": {
     "name": "NodeSight",
