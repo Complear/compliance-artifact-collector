@@ -259,22 +259,26 @@ Only `host` is required; `port` defaults to 443, `sni` to the host, and `ca_file
 file) adds a CA to the system store for the certificate check. For each server, one at a time:
 
 - one handshake per TLS version, 1.0 to 1.3, recording the cipher suite each one negotiated;
-- on 1.2 and 1.3, one handshake per key-exchange group, offering that group alone, from the
+- on each accepted version, one handshake per key-exchange group, offering that group alone (and
+  again with the NIST curves after it, where an ECDSA certificate needs its own curve), from the
   classical curves to the ML-KEM hybrids such as `X25519MLKEM768` (ML-KEM groups exist in 1.3
   only), limited to the groups your OpenSSL knows;
 - on 1.0 to 1.2, one handshake offering only RSA key transport, which uses no group: the key size
   of the RSA certificate the server then presents is recorded;
+- on 1.0 to 1.2, one handshake offering only finite-field Diffie-Hellman: the size of the prime the
+  server sends is recorded, whether it is a standard one or the server's own, weak ones included;
 - the certificate's SHA-256 fingerprint, subject, issuer, serial number and dates, an expired one
   included, and whether it verifies against the system store and `ca_file` for `sni`.
 
-That is about 25 to 35 handshakes per server, with a 5-second timeout each. An
+That is about 25 to 65 handshakes per server, more when it accepts older versions, with a 5-second timeout each. An
 intrusion-detection system may notice them. Nothing else is probed: no port scan, no discovery.
 The file holds no key material.
 
 Each server and version is a `protocol` component (`TLSv1.2`, with `tlsGroups` on its cipher suite)
 with the occurrence `tls://host:port`; each distinct certificate is a `certificate` component with
 an occurrence per server that serves it. A version that accepts RSA key transport lists that
-cipher suite too, and the key size in the property `complear:tls:rsa-key-transport`. A server that
+cipher suite too, and the key size in the property `complear:tls:rsa-key-transport`; one that
+accepts finite-field Diffie-Hellman, likewise, the prime's size in `complear:tls:dh-key-exchange`. A server that
 does not answer, or refuses every version, is listed in `metadata.properties` as
 `complear:tls:unreachable`; a certificate that does not verify, as `complear:tls:unverified`. The
 record repeats both in its `limitations`. An unchanged
@@ -619,8 +623,9 @@ runs as a non-root user with a read-only root filesystem.
   in `product.json` if your assessment differs.
 - A CBOM is carried whole and may be at most 600 KB; the Collector does not run the code scanner.
 - `tls-probe` sees only the servers you list, from where it runs. On TLS 1.2 with an ECDSA
-  certificate, a group the server ranks below the certificate's own curve is not seen. Nor is a
-  finite-field Diffie-Hellman exchange whose parameters are the server's own, not a named group.
+  certificate, a group the server ranks below the certificate's own curve is not seen. A server that
+  picks between several Diffie-Hellman primes shows the one it picks for the probe. Where a server's only key
+  exchange is a prime under 1024 bits, its certificate is listed as unverified: no handshake completes.
 - Not scoped: MDR class I devices that need a notified body, IVDR devices, general-purpose AI models.
 - Image signature checking is tested against a stub, and was checked end to end against the
   Collector's own release image on ghcr.io (keyless, 0.3.0): `verified: true` for the release
