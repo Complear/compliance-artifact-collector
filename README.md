@@ -262,18 +262,22 @@ file) adds a CA to the system store for the certificate check. For each server, 
 - on 1.2 and 1.3, one handshake per key-exchange group, offering that group alone, from the
   classical curves to the ML-KEM hybrids such as `X25519MLKEM768` (ML-KEM groups exist in 1.3
   only), limited to the groups your OpenSSL knows;
+- on 1.0 to 1.2, one handshake offering only RSA key transport, which uses no group: the key size
+  of the RSA certificate the server then presents is recorded;
 - the certificate's SHA-256 fingerprint, subject, issuer, serial number and dates, an expired one
   included, and whether it verifies against the system store and `ca_file` for `sni`.
 
-That is about 25 to 32 handshakes per server, with a 5-second timeout each. An
+That is about 25 to 35 handshakes per server, with a 5-second timeout each. An
 intrusion-detection system may notice them. Nothing else is probed: no port scan, no discovery.
 The file holds no key material.
 
 Each server and version is a `protocol` component (`TLSv1.2`, with `tlsGroups` on its cipher suite)
 with the occurrence `tls://host:port`; each distinct certificate is a `certificate` component with
-an occurrence per server that serves it. A server that does not answer, or refuses every version,
-is listed in `metadata.properties` as `complear:tls:unreachable`; a certificate that does not
-verify, as `complear:tls:unverified`. The record repeats both in its `limitations`. An unchanged
+an occurrence per server that serves it. A version that accepts RSA key transport lists that
+cipher suite too, and the key size in the property `complear:tls:rsa-key-transport`. A server that
+does not answer, or refuses every version, is listed in `metadata.properties` as
+`complear:tls:unreachable`; a certificate that does not verify, as `complear:tls:unverified`. The
+record repeats both in its `limitations`. An unchanged
 server gives a byte-identical file.
 
 ### A code scan and the probe in one record
@@ -615,7 +619,8 @@ runs as a non-root user with a read-only root filesystem.
   in `product.json` if your assessment differs.
 - A CBOM is carried whole and may be at most 600 KB; the Collector does not run the code scanner.
 - `tls-probe` sees only the servers you list, from where it runs. On TLS 1.2 with an ECDSA
-  certificate, a group the server ranks below the certificate's own curve is not seen.
+  certificate, a group the server ranks below the certificate's own curve is not seen. Nor is a
+  finite-field Diffie-Hellman exchange whose parameters are the server's own, not a named group.
 - Not scoped: MDR class I devices that need a notified body, IVDR devices, general-purpose AI models.
 - Image signature checking is tested against a stub, and was checked end to end against the
   Collector's own release image on ghcr.io (keyless, 0.3.0): `verified: true` for the release

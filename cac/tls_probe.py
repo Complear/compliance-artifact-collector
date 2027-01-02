@@ -2,7 +2,8 @@
 CycloneDX 1.7 CBOM that `"cbom"` in product.json can carry.
 
 Only the endpoints in the file are probed, one at a time, with one handshake per version, one per
-group on each accepted version from TLS 1.2 up, and two for the certificate. Nothing else is sent:
+group on each accepted version from TLS 1.2 up, one for an RSA key transport on each accepted version
+before 1.3, and two for the certificate. Nothing else is sent:
 no port scan, no discovery. No key material is written, only the certificate's fingerprint,
 names and dates.
 
@@ -29,6 +30,8 @@ GROUPS = ("secp256r1", "secp384r1", "secp521r1", "x25519", "x448", "ffdhe2048", 
 TLS13_ONLY = {"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM512", "MLKEM768", "MLKEM1024"}
 NIST = ("secp256r1", "secp384r1", "secp521r1")
 WRONG_CURVE = object()
+# On a version's component: the RSA key size in bits, when the server accepts an RSA key transport.
+RSA_TRANSPORT = "complear:tls:rsa-key-transport"
 # The protocol OID cbomkit-theia gives TLS, so a probed version and a scanned one are one asset.
 TLS_OID = "1.3.18.0.2.32.104"
 # OpenSSL's X509_V_FLAG_NO_CHECK_TIME: read an expired certificate's dates instead of refusing it.
@@ -75,10 +78,10 @@ def address(host, port):
         return f"{host}:{port}"
 
 
-def _context(version=None, groups=None):
+def _context(version=None, groups=None, ciphers="ALL"):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-    ctx.set_ciphers("ALL:@SECLEVEL=0")
+    ctx.set_ciphers(f"{ciphers}:@SECLEVEL=0")
     if version:
         v = getattr(ssl.TLSVersion, version)
         with warnings.catch_warnings():  # offering TLS 1.0 and 1.1 is the point: they are what to find
@@ -109,13 +112,17 @@ def _handshake(ep, ctx, read, wrong_curve=None):
 
 
 def probe(ep):
-    """{versions: {"1.2": {cipher, der, groups}}, der, cert, verified}, or None when unreachable."""
+    """{versions: {"1.2": {cipher, der, groups, rsa}}, der, cert, verified}, or None when unreachable.
+    `rsa` is the cipher suite and certificate of an accepted RSA key transport, else None."""
     try:
         versions = {}
+        suite = lambda s: (s.cipher()[0], s.getpeercert(True))
         for name, attr in VERSIONS:
-            seen = _handshake(ep, _context(attr), lambda s: (s.cipher()[0], s.getpeercert(True)))
+            seen = _handshake(ep, _context(attr), suite)
             if seen:
-                versions[name] = {"cipher": seen[0], "der": seen[1], "groups": []}
+                # RSA key transport names no group: offer only its suites. TLS 1.3 has none.
+                rsa = _handshake(ep, _context(attr, ciphers="kRSA"), suite) if name != "1.3" else None
+                versions[name] = {"cipher": seen[0], "der": seen[1], "groups": [], "rsa": rsa}
         if not versions:
             return None
         local = set(_context().get_groups())
@@ -141,6 +148,25 @@ def probe(ep):
     except Unreachable:
         return None
     return {"versions": versions, "der": der, "cert": cert or None, "verified": verified}
+
+
+def rsa_bits(der):
+    """The size of the RSA key in a certificate (RFC 5280); the standard library has no parser."""
+    def tlv(i):  # the start and end of the value of the DER element at i
+        n, i = der[i + 1], i + 2
+        if n & 0x80:
+            k = n & 0x7F
+            n, i = int.from_bytes(der[i:i + k]), i + k
+        return i, i + n
+
+    i = tlv(tlv(0)[0])[0]  # Certificate, TBSCertificate
+    if der[i] == 0xA0:  # version
+        i = tlv(i)[1]
+    for _ in range(5):  # serialNumber, signature, issuer, validity, subject
+        i = tlv(i)[1]
+    key = tlv(tlv(i)[0])[1]  # SubjectPublicKeyInfo: past its algorithm, the key as a BIT STRING
+    start, end = tlv(tlv(tlv(key)[0] + 1)[0])  # past its unused-bits byte, RSAPublicKey: the modulus
+    return int.from_bytes(der[start:end]).bit_length()
 
 
 def _leaf_context(der, version):
@@ -190,16 +216,20 @@ def cbom(eps, results):
         cert = certs.setdefault(ref, _certificate(ref, cn, fp, r["cert"]))
         cert["evidence"]["occurrences"].append({"location": f"tls://{where}"})
         for version, v in sorted(r["versions"].items()):
-            suite = {"name": v["cipher"]}
-            if v["cipher"] in ids:
-                suite["identifiers"] = [f"0x{ids[v['cipher']] >> 8:02X}", f"0x{ids[v['cipher']] & 0xFF:02X}"]
+            suites = [_suite(v["cipher"], ids)]
             if v["groups"]:
-                suite["tlsGroups"] = v["groups"]
-            protocols.append({
+                suites[0]["tlsGroups"] = v["groups"]
+            if v["rsa"] and v["rsa"][0] != v["cipher"]:
+                suites.append(_suite(v["rsa"][0], ids))
+            protocol = {
                 "type": "cryptographic-asset", "name": f"TLSv{version}", "bom-ref": f"crypto/protocol/tls@{version}#{where}",
                 "cryptoProperties": {"assetType": "protocol", "oid": TLS_OID, "protocolProperties": {
-                    "type": "tls", "version": version, "cipherSuites": [suite], "cryptoRefArray": [ref]}},
-                "evidence": {"occurrences": [{"location": f"tls://{where}"}]}})
+                    "type": "tls", "version": version, "cipherSuites": suites, "cryptoRefArray": [ref]}},
+                "evidence": {"occurrences": [{"location": f"tls://{where}"}]}}
+            if v["rsa"]:
+                # CycloneDX has no field for a key exchange without a group.
+                protocol["properties"] = [{"name": RSA_TRANSPORT, "value": str(rsa_bits(v["rsa"][1]))}]
+            protocols.append(protocol)
     for c in certs.values():
         c["evidence"]["occurrences"].sort(key=lambda o: o["location"])
     props = [{"name": "complear:tls:unreachable", "value": w} for w in sorted(unreachable)]
@@ -210,6 +240,13 @@ def cbom(eps, results):
         metadata["properties"] = props
     return {"bomFormat": "CycloneDX", "specVersion": "1.7", "version": 1, "metadata": metadata,
             "components": [certs[k] for k in sorted(certs)] + sorted(protocols, key=lambda p: p["bom-ref"])}
+
+
+def _suite(name, ids):
+    suite = {"name": name}
+    if name in ids:
+        suite["identifiers"] = [f"0x{ids[name] >> 8:02X}", f"0x{ids[name] & 0xFF:02X}"]
+    return suite
 
 
 def _certificate(ref, cn, fp, details):

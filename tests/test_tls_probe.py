@@ -21,17 +21,20 @@ if NEW_ENOUGH:
     from cac import tls_probe as t
 
 
-def _cert(tmp, name, *extra):
+P256 = ("ec", "-pkeyopt", "ec_paramgen_curve:P-256")
+
+
+def _cert(tmp, name, *extra, key_type=P256):
     key, crt = tmp / f"{name}.key", tmp / f"{name}.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+    subprocess.run(["openssl", "req", "-x509", "-newkey", *key_type, "-nodes",
                     "-keyout", key, "-out", crt, *extra], check=True, capture_output=True)
     return crt, key
 
 
-def _server(crt, key, low, high, groups):
+def _server(crt, key, low, high, groups, ciphers="ALL"):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(crt, key)
-    ctx.set_ciphers("ALL:@SECLEVEL=0")
+    ctx.set_ciphers(f"{ciphers}:@SECLEVEL=0")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         ctx.minimum_version, ctx.maximum_version = low, high
@@ -110,6 +113,27 @@ class TlsProbeTest(unittest.TestCase):
                                  ("complear:tls:unverified", legacy)})
         self.assertIn("not reachable", err)
 
+    def test_rsa_key_transport_and_its_key_size(self):
+        V = ssl.TLSVersion
+        cases = [("only", 2048, V.TLSv1_2, "kRSA", "2048"), ("beside", 3072, V.TLSv1_3, "ECDHE:kRSA", "3072"),
+                 ("without", 2048, V.TLSv1_2, "ECDHE", None)]
+        for name, bits, high, ciphers, expected in cases:
+            with self.subTest(name):
+                crt, key = _cert(self.tmp, name, "-subj", f"/CN={name}.test", key_type=(f"rsa:{bits}",))
+                server = _server(crt, key, V.TLSv1_2, high, "x25519", ciphers)
+                ep = {"host": "127.0.0.1", "port": server.getsockname()[1], "sni": "x", "ca_file": None}
+                doc = t.cbom([ep], [t.probe(ep)])
+                server.close()
+                found = {p["cryptoProperties"]["protocolProperties"]["version"]: p for p in doc["components"]
+                         if p["cryptoProperties"]["assetType"] == "protocol"}
+                props = [{"name": "complear:tls:rsa-key-transport", "value": expected}] if expected else None
+                self.assertEqual(found["1.2"].get("properties"), props)
+                suites = found["1.2"]["cryptoProperties"]["protocolProperties"]["cipherSuites"]
+                self.assertEqual(len(suites), 2 if name == "beside" else 1)
+                self.assertEqual(suites[0].get("tlsGroups"), None if name == "only" else ["x25519"])
+                if high == V.TLSv1_3:
+                    self.assertNotIn("properties", found["1.3"])
+
     def test_same_servers_give_the_same_bytes_and_the_collector_carries_them(self):
         _, first, _ = self.probe()
         _, second, _ = self.probe()
@@ -136,8 +160,8 @@ class WrongCurveTest(unittest.TestCase):
     def test_tls12_retries_a_group_the_certificate_curve_refused(self):
         real = t._context
 
-        def context(version=None, groups=None):
-            return real() if version is None else ("ctx", version, tuple(groups or ()))
+        def context(version=None, groups=None, ciphers=None):
+            return real() if version is None else ("rsa",) if ciphers else ("ctx", version, tuple(groups or ()))
 
         def handshake(ep, ctx, read, wrong_curve=None):
             if ctx[0] != "ctx":
