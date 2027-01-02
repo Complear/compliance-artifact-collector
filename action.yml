@@ -50,7 +50,7 @@ inputs:
     default: ghcr.io/complear/compliance-artifact-collector
   version:
     description: The Collector image tag.
-    default: "0.5.0"
+    default: "0.6.0"
 
 outputs:
   record:
