@@ -2,9 +2,9 @@
 CycloneDX 1.7 CBOM that `"cbom"` in product.json can carry.
 
 Only the endpoints in the file are probed, one at a time, with one handshake per version, one per
-group on each accepted version from TLS 1.2 up, one for an RSA key transport on each accepted version
-before 1.3, and two for the certificate. Nothing else is sent:
-no port scan, no discovery. No key material is written, only the certificate's fingerprint,
+group on each accepted version, one for a finite-field Diffie-Hellman exchange on each version before
+1.3, one for an RSA key transport on each of those accepted, and two for the certificate. Nothing else
+is sent: no port scan, no discovery. No key material is written, only the certificate's fingerprint,
 names and dates.
 
 Needs Python 3.15 (`SSLContext.set_groups`, `SSLSocket.group`).
@@ -15,6 +15,7 @@ import ipaddress
 import json
 import socket
 import ssl
+import time
 import warnings
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,16 +23,21 @@ from pathlib import Path
 from cac import __version__
 
 TIMEOUT = 5
+# The most bytes read of a handshake, far above any certificate chain.
+MAX_HANDSHAKE = 256 * 1024
 VERSIONS = (("1.0", "TLSv1"), ("1.1", "TLSv1_1"), ("1.2", "TLSv1_2"), ("1.3", "TLSv1_3"))
 # The TLS named groups (IANA names) among Complear OS's key-exchange options. ML-KEM groups exist
 # in TLS 1.3 only.
-GROUPS = ("secp256r1", "secp384r1", "secp521r1", "x25519", "x448", "ffdhe2048", "ffdhe3072",
+GROUPS = ("secp256r1", "secp384r1", "secp521r1", "x25519", "x448", "ffdhe2048", "ffdhe3072", "ffdhe4096",
           "X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM512", "MLKEM768", "MLKEM1024")
 TLS13_ONLY = {"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM512", "MLKEM768", "MLKEM1024"}
 NIST = ("secp256r1", "secp384r1", "secp521r1")
-WRONG_CURVE = object()
 # On a version's component: the RSA key size in bits, when the server accepts an RSA key transport.
 RSA_TRANSPORT = "complear:tls:rsa-key-transport"
+# The same, for a finite-field Diffie-Hellman exchange: the size in bits of the prime the server sends.
+DH_EXCHANGE = "complear:tls:dh-key-exchange"
+# The first digits of every ffdhe group's prime (RFC 7919, appendix A); other primes start otherwise.
+FFDHE = "ffffffffffffffffadf85458a2bb4a9a"
 # The protocol OID cbomkit-theia gives TLS, so a probed version and a scanned one are one asset.
 TLS_OID = "1.3.18.0.2.32.104"
 # OpenSSL's X509_V_FLAG_NO_CHECK_TIME: read an expired certificate's dates instead of refusing it.
@@ -81,7 +87,8 @@ def address(host, port):
 def _context(version=None, groups=None, ciphers="ALL"):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-    ctx.set_ciphers(f"{ciphers}:@SECLEVEL=0")
+    # Without the anonymous suites: a server that picks one shows no certificate.
+    ctx.set_ciphers(f"{ciphers}:!aNULL:@SECLEVEL=0")
     if version:
         v = getattr(ssl.TLSVersion, version)
         with warnings.catch_warnings():  # offering TLS 1.0 and 1.1 is the point: they are what to find
@@ -92,10 +99,9 @@ def _context(version=None, groups=None, ciphers="ALL"):
     return ctx
 
 
-def _handshake(ep, ctx, read, wrong_curve=None):
-    """`read(sslsocket)` after a completed handshake; None when the server refuses it, or
-    `wrong_curve` when the client refused the certificate's curve. Raises Unreachable when no TCP
-    connection opens."""
+def _handshake(ep, ctx, read):
+    """`read(sslsocket)` after a completed handshake; None when either side refuses it.
+    Raises Unreachable when no TCP connection opens."""
     try:
         sock = socket.create_connection((ep["host"], ep["port"]), timeout=TIMEOUT)
     except OSError as exc:
@@ -103,48 +109,125 @@ def _handshake(ep, ctx, read, wrong_curve=None):
     try:
         with ctx.wrap_socket(sock, server_hostname=ep["sni"]) as s:
             return read(s)
-    except ssl.SSLError as exc:
-        return wrong_curve if exc.reason == "WRONG_CURVE" else None
-    except OSError:
+    except OSError:  # ssl.SSLError is one
         return None
     finally:
         sock.close()
 
 
+def _dh(ep, name, attr, group="secp256r1"):
+    """(cipher suite, certificate, prime) of the finite-field Diffie-Hellman exchange the server picks
+    on a version before 1.3, offered `group`, else None.
+
+    The prime is the server's own choice and `SSLSocket.group()` names none, so it is read from the
+    ServerKeyExchange message, which those versions send in the clear. OpenSSL's client refuses a prime
+    under 1024 bits after that message, so the handshake need not complete. The default `group` is
+    no ffdhe one: offered one, a server that knows them (RFC 7919) does not use its own prime."""
+    ctx, raw = _context(attr, [group], "kDHE"), b""
+    received, to_send = ssl.MemoryBIO(), ssl.MemoryBIO()
+    tls = ctx.wrap_bio(received, to_send, server_hostname=ep["sni"])
+    try:
+        sock = socket.create_connection((ep["host"], ep["port"]), timeout=TIMEOUT)
+    except OSError as exc:
+        raise Unreachable(str(exc)) from None
+    deadline = time.monotonic() + 3 * TIMEOUT  # a server that sends a byte at a time never times out
+    with sock:
+        try:
+            while time.monotonic() < deadline and len(raw) < MAX_HANDSHAKE:
+                try:
+                    tls.do_handshake()
+                    break
+                except ssl.SSLWantReadError:
+                    sock.sendall(to_send.read())
+                data = sock.recv(65536)
+                if not data:
+                    break
+                raw += data
+                received.write(data)
+        except OSError:  # ssl.SSLError is one
+            pass
+    found = _dh_exchange(raw, name, {c["id"] & 0xFFFF: c["name"] for c in ctx.get_ciphers()})
+    try:  # the handshake may have stopped before OpenSSL read the certificate
+        if found:
+            ctx.load_verify_locations(cadata=found[1])
+    except ssl.SSLError:
+        return None
+    return found
+
+
+def _dh_exchange(raw, name, suites):
+    """`_dh`'s answer, from the bytes the server sent (RFC 5246, 6.2.1 and 7.4)."""
+    number = lambda b: int.from_bytes(b)
+    handshake, i = b"", 0
+    while i + 5 <= len(raw) and raw[i] in (21, 22):  # alert and handshake records, up to encryption
+        end = i + 5 + number(raw[i + 3:i + 5])
+        if raw[i] == 22:
+            handshake += raw[i + 5:end]
+        i = end
+    messages, i = {}, 0
+    while i + 4 <= len(handshake):
+        end = i + 4 + number(handshake[i + 1:i + 4])
+        if end > len(handshake):
+            break
+        messages[handshake[i]] = handshake[i + 4:end]
+        i = end
+    hello, certificate, exchange = (messages.get(kind, b"") for kind in (2, 11, 12))
+    at = 35 + number(hello[34:35])  # past the version, the random value and the session ID
+    suite = suites.get(number(hello[at:at + 2]))
+    der = certificate[6:6 + number(certificate[3:6])]
+    prime = number(exchange[2:2 + number(exchange[:2])])
+    if hello[:2] == bytes((3, int(name[2]) + 1)) and suite and der and prime:
+        return suite, der, prime
+    return None
+
+
 def probe(ep):
-    """{versions: {"1.2": {cipher, der, groups, rsa}}, der, cert, verified}, or None when unreachable.
-    `rsa` is the cipher suite and certificate of an accepted RSA key transport, else None."""
+    """{versions: {"1.2": {cipher, der, groups, rsa, dh, ciphers}}, der, cert, verified}, or None
+    when unreachable.
+    `rsa` is the cipher suite and certificate of an accepted RSA key transport, else None; `dh` is
+    `_dh`'s answer; `ciphers` completes a handshake."""
     try:
         versions = {}
         suite = lambda s: (s.cipher()[0], s.getpeercert(True))
         for name, attr in VERSIONS:
-            seen = _handshake(ep, _context(attr), suite)
+            dh = _dh(ep, name, attr) if name != "1.3" else None
+            ciphers, seen = "ALL", _handshake(ep, _context(attr), suite)
+            if dh and not seen:
+                # A server that prefers a prime OpenSSL refuses may still accept another key exchange.
+                ciphers = "ALL:!kDHE"
+                seen = _handshake(ep, _context(attr, ciphers=ciphers), suite) or dh
             if seen:
                 # RSA key transport names no group: offer only its suites. TLS 1.3 has none.
                 rsa = _handshake(ep, _context(attr, ciphers="kRSA"), suite) if name != "1.3" else None
-                versions[name] = {"cipher": seen[0], "der": seen[1], "groups": [], "rsa": rsa}
+                versions[name] = {"cipher": seen[0], "der": seen[1], "groups": [], "rsa": rsa, "dh": dh,
+                                  "ciphers": ciphers}
         if not versions:
             return None
         local = set(_context().get_groups())
         for name, v in versions.items():
-            if name in ("1.0", "1.1"):
-                continue
             attr = dict(VERSIONS)[name]
             for g in GROUPS:
                 if g in local and (name == "1.3" or g not in TLS13_ONLY):
-                    got = _handshake(ep, _context(attr, [g]), lambda s: s.group(), wrong_curve=WRONG_CURVE)
-                    if got is WRONG_CURVE:
-                        # TLS 1.2 checks an ECDSA certificate's curve against the offered groups:
-                        # offer the NIST curves after the candidate. A server that ranks the
-                        # certificate's curve above the candidate hides the candidate.
+                    if name != "1.3" and g.startswith("ffdhe"):
+                        dh = _dh(ep, name, attr, g)  # `group()` names none of these before 1.3
+                        if dh and f"{dh[2]:x}".startswith(FFDHE) and g == f"ffdhe{dh[2].bit_length()}":
+                            v["groups"].append(g)
+                        continue
+                    # Before 1.3 a server may prefer a suite that uses no group: offer only those that do.
+                    ciphers = "ALL" if name == "1.3" else "kECDHE"
+                    got = _handshake(ep, _context(attr, [g], ciphers), lambda s: s.group())
+                    if not got and ciphers == "kECDHE":
+                        # An ECDSA certificate's curve must be among the offered groups too: offer the
+                        # NIST curves after the candidate. A server that ranks the certificate's
+                        # curve above the candidate hides the candidate.
                         extra = [g] + [n for n in NIST if n != g and n in local]
-                        got = _handshake(ep, _context(attr, extra), lambda s: s.group())
+                        got = _handshake(ep, _context(attr, extra, ciphers), lambda s: s.group())
                     if got and got.lower() == g.lower():
                         v["groups"].append(g)
-        top = dict(VERSIONS)[max(versions)]
-        der = versions[max(versions)]["der"]
-        cert = _handshake(ep, _leaf_context(der, top), lambda s: s.getpeercert())
-        verified = _handshake(ep, _verify_context(ep, top), lambda s: True) is True
+        last = versions[max(versions)]
+        top, der = (dict(VERSIONS)[max(versions)], last["ciphers"]), last["der"]
+        cert = _handshake(ep, _leaf_context(der, *top), lambda s: s.getpeercert())
+        verified = _handshake(ep, _verify_context(ep, *top), lambda s: True) is True
     except Unreachable:
         return None
     return {"versions": versions, "der": der, "cert": cert or None, "verified": verified}
@@ -169,18 +252,18 @@ def rsa_bits(der):
     return int.from_bytes(der[start:end]).bit_length()
 
 
-def _leaf_context(der, version):
+def _leaf_context(der, version, ciphers):
     """Trusts the leaf itself, so `getpeercert()` gives its names and dates without a parser."""
-    ctx = _context(version)
+    ctx = _context(version, ciphers=ciphers)
     ctx.verify_mode = ssl.CERT_REQUIRED
     ctx.load_verify_locations(cadata=der)
     ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN | NO_CHECK_TIME
     return ctx
 
 
-def _verify_context(ep, version):
+def _verify_context(ep, version, ciphers):
     """The system store plus the endpoint's `ca_file`, checking the name against `sni`."""
-    ctx = _context(version)
+    ctx = _context(version, ciphers=ciphers)
     ctx.check_hostname, ctx.verify_mode = True, ssl.CERT_REQUIRED
     ctx.load_default_certs()
     if ep["ca_file"]:
@@ -219,16 +302,16 @@ def cbom(eps, results):
             suites = [_suite(v["cipher"], ids)]
             if v["groups"]:
                 suites[0]["tlsGroups"] = v["groups"]
-            if v["rsa"] and v["rsa"][0] != v["cipher"]:
-                suites.append(_suite(v["rsa"][0], ids))
+            suites += [_suite(other[0], ids) for other in (v["rsa"], v["dh"]) if other and other[0] != v["cipher"]]
             protocol = {
                 "type": "cryptographic-asset", "name": f"TLSv{version}", "bom-ref": f"crypto/protocol/tls@{version}#{where}",
                 "cryptoProperties": {"assetType": "protocol", "oid": TLS_OID, "protocolProperties": {
                     "type": "tls", "version": version, "cipherSuites": suites, "cryptoRefArray": [ref]}},
                 "evidence": {"occurrences": [{"location": f"tls://{where}"}]}}
-            if v["rsa"]:
-                # CycloneDX has no field for a key exchange without a group.
-                protocol["properties"] = [{"name": RSA_TRANSPORT, "value": str(rsa_bits(v["rsa"][1]))}]
+            # CycloneDX has no field for a key exchange without a group.
+            sizes = [(RSA_TRANSPORT, v["rsa"] and rsa_bits(v["rsa"][1])), (DH_EXCHANGE, v["dh"] and v["dh"][2].bit_length())]
+            if any(bits for _, bits in sizes):
+                protocol["properties"] = [{"name": n, "value": str(bits)} for n, bits in sizes if bits]
             protocols.append(protocol)
     for c in certs.values():
         c["evidence"]["occurrences"].sort(key=lambda o: o["location"])
